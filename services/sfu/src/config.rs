@@ -37,6 +37,9 @@ pub struct Limits {
     pub rooms: usize,
     pub seats_per_room: usize,
     pub seats_per_member: usize,
+    /// Seats that send or watch a camera or screen. They do not count above.
+    pub pictures: usize,
+    pub viewers_per_picture: usize,
 }
 
 impl Default for Limits {
@@ -48,6 +51,8 @@ impl Default for Limits {
             seats_per_room: MAX_ROOM,
             // The gateway closes a member's old seat before it opens a new one.
             seats_per_member: 1,
+            pictures: 64,
+            viewers_per_picture: 25,
         }
     }
 }
@@ -93,6 +98,9 @@ impl Config {
             || !(1..=1_024).contains(&limits.rooms)
             || !(1..=MAX_ROOM).contains(&limits.seats_per_room)
             || !(1..=8).contains(&limits.seats_per_member)
+            || !(1..=MAX_ROOM).contains(&limits.viewers_per_picture)
+            // The gateway reads a list of at most 1,024 seats.
+            || limits.pictures > 1_024 - limits.seats
         {
             return Err("a limit is out of range");
         }
@@ -196,6 +204,8 @@ mod tests {
         let mut limited = good();
         limited["limits"] = json!({"seats": 8});
         assert_eq!(check(&limited).unwrap().limits.seats, 8);
+        limited["limits"] = json!({"seats": 1_024, "pictures": 0});
+        assert!(check(&limited).is_ok());
     }
 
     #[test]
@@ -245,6 +255,10 @@ mod tests {
             ("limits", json!({"seats": 0})),
             ("limits", json!({"seats": 5_000})),
             ("limits", json!({"bitrate": 1})),
+            ("limits", json!({"viewers_per_picture": 0})),
+            ("limits", json!({"viewers_per_picture": 65})),
+            ("limits", json!({"pictures": 961})),
+            ("limits", json!({"seats": 1_024})),
         ] {
             let mut config = good();
             config[key] = bad.clone();

@@ -164,6 +164,7 @@ fn seat_room_and_member_limits_hold() {
         rooms: 3,
         seats_per_room: 3,
         seats_per_member: 2,
+        ..Limits::default()
     };
     let sfu = Sfu::start(limits);
     let mut gateway = sfu.gateway();

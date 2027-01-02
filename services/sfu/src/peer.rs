@@ -9,7 +9,7 @@ use data_encoding::BASE64_NOPAD;
 use mio::net::UdpSocket;
 use str0m::change::SdpOffer;
 use str0m::format::{Codec, FormatParams};
-use str0m::media::{Direction, Frequency, MediaKind, Mid, Pt};
+use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, Mid, Pt};
 use str0m::net::{DatagramRecv, Protocol, Receive};
 use str0m::rtp::{ExtensionValues, RtpPacket, RtpWrite};
 use str0m::{Candidate, Event, IceConnectionState, IceCreds, Input, Output, Rtc};
@@ -54,6 +54,8 @@ pub struct Peer {
     codec: Pt,
     /// The sections of the slots, in order. A picture has one section.
     slots: Vec<Mid>,
+    /// Whether a viewer has asked for a key frame.
+    wants_key: bool,
     sources: Vec<SocketAddr>,
     ssrcs: Vec<u32>,
     video: bool,
@@ -113,6 +115,7 @@ impl Peer {
             rtc,
             codec,
             slots: slots(plan, role).collect(),
+            wants_key: false,
             sources: Vec::new(),
             ssrcs: Vec::new(),
             video: role.is_picture(),
@@ -191,6 +194,24 @@ impl Peer {
 
     pub fn has_queued(&self) -> bool {
         self.queued
+    }
+
+    /// Whether the client has asked for a key frame since the last call.
+    pub fn take_key_wish(&mut self) -> bool {
+        std::mem::take(&mut self.wants_key)
+    }
+
+    /// Ask a client that sends a picture for a key frame.
+    pub fn ask_for_key(&mut self, now: Instant) {
+        let mid = self.slots[0];
+        let asked = guard(|| {
+            let mut direct = self.rtc.direct_api();
+            if let Some(stream) = direct.stream_rx_by_mid(mid, None) {
+                stream.request_keyframe(KeyframeRequestKind::Pli);
+            }
+        });
+        self.failed |= asked.is_none();
+        self.next = now;
     }
 
     pub fn wake(&self) -> Instant {
@@ -297,6 +318,7 @@ impl Peer {
                 }
                 Some(Ok(Output::Event(event))) => match event {
                     Event::Connected => self.secured = true,
+                    Event::KeyframeRequest(_) => self.wants_key = true,
                     Event::RtpPacket(packet) => received = Some(packet),
                     Event::IceConnectionStateChange(state) => match state {
                         IceConnectionState::Connected | IceConnectionState::Completed => {

@@ -1,4 +1,4 @@
-//! A small audio SFU for one Intercord host.
+//! A small SFU for the calls of one Intercord host.
 //!
 //! It verifies room grants with public keys only, takes orders from one local
 //! gateway and exchanges media with one TURN relay. `docs/sfu-protocol.md`
@@ -20,6 +20,7 @@ pub mod offer;
 mod peer;
 pub mod server;
 mod slots;
+mod video;
 
 // The unit tests use the clients of the integration tests, which know this
 // crate by its name.

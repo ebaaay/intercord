@@ -14,7 +14,7 @@ use intercord_sfu::config::{Community, Limits};
 use intercord_sfu::server::Server;
 use serde_json::{Value, json};
 use str0m::change::{SdpAnswer, SdpPendingOffer};
-use str0m::media::{Direction, MediaKind, Mid};
+use str0m::media::{Direction, KeyframeRequestKind, MediaKind, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::rtp::{ExtensionValues, RtpWrite, Ssrc};
 use str0m::{Candidate, Event, Input, Output, Rtc};
@@ -79,8 +79,20 @@ pub fn sign(key: &SigningKey, prefix: &str, claims: &Value) -> String {
     format!("{signed}.{}", BASE64URL_NOPAD.encode(&signature))
 }
 
+/// The claims for a camera or screen of somebody who is in a call with `voice`.
+pub fn picture_claims(voice: &Value, source: &str, seat: &str) -> Value {
+    let mut claims = voice.clone();
+    claims["version"] = json!(3);
+    claims["source"] = json!(source);
+    claims["seat"] = json!(seat);
+    claims["seat_id"] = json!(id(16));
+    claims["issued_at"] = json!(now_ms());
+    claims
+}
+
 pub fn grant(claims: &Value) -> String {
-    sign(&signer(), "icvg2", claims)
+    let picture = claims["version"] == 3;
+    sign(&signer(), if picture { "icvg3" } else { "icvg2" }, claims)
 }
 
 /// A running SFU for the communities `one` and `two`.
@@ -336,6 +348,8 @@ pub struct Heard {
     pub note: u8,
     pub seq: u64,
     pub time: u32,
+    /// Whether it starts a key frame of a picture.
+    pub key: bool,
 }
 
 /// One WebRTC client. str0m plays the browser, with a real socket.
@@ -357,9 +371,18 @@ pub struct Client {
     pub publish: Option<Mid>,
     /// The sections of the slots, in order.
     pub slots: Vec<Mid>,
+    /// Whether this is a camera or screen and not a voice.
+    pub video: bool,
+    /// How often the SFU asked this sender for a key frame.
+    pub asked: Vec<Instant>,
+    /// How many packets each frame of it has.
+    pub parts: usize,
+    /// Lose the next datagram with media.
+    pub lose: bool,
     /// Which slot carries which seat, from the last `answer`.
     pub reply: Value,
     pending: Option<SdpPendingOffer>,
+    answered: usize,
     sequence: u64,
     time: u32,
     next: Instant,
@@ -390,7 +413,47 @@ impl Client {
         });
         let slots = (0..16).map(|_| add(Direction::RecvOnly)).collect();
         let (offer, pending) = api.apply().unwrap();
-        let client = Self {
+        let publish = publish.then_some(first);
+        let client = Self::build(name, socket, rtc, publish, slots, pending);
+        (client, offer.to_sdp_string())
+    }
+
+    /// A client for one camera or screen, and its offer.
+    pub fn picture(name: u8, sends: bool) -> (Self, String) {
+        str0m::crypto::from_feature_flags().install_process_default();
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let mut rtc = Rtc::builder()
+            .set_rtp_mode(true)
+            .clear_codecs()
+            .enable_vp8(true)
+            .build(Instant::now());
+        let mut api = rtc.sdp_api();
+        let direction = if sends {
+            Direction::SendOnly
+        } else {
+            Direction::RecvOnly
+        };
+        let mid = api.add_media(MediaKind::Video, direction, None, None, None);
+        let (offer, pending) = api.apply().unwrap();
+        let slots = if sends { vec![] } else { vec![mid] };
+        let mut client = Self::build(name, socket, rtc, sends.then_some(mid), slots, pending);
+        client.video = true;
+        client.talking = sends;
+        // With 100 packets a second, less than a camera may send.
+        client.frame = 500;
+        (client, offer.to_sdp_string())
+    }
+
+    fn build(
+        name: u8,
+        socket: UdpSocket,
+        rtc: Rtc,
+        publish: Option<Mid>,
+        slots: Vec<Mid>,
+        pending: SdpPendingOffer,
+    ) -> Self {
+        Self {
             name,
             note: 0,
             seat: String::new(),
@@ -403,15 +466,19 @@ impl Client {
             datagrams: 0,
             rtc,
             socket,
-            publish: publish.then_some(first),
+            publish,
             slots,
+            video: false,
+            asked: Vec::new(),
+            parts: 2,
+            lose: false,
             reply: Value::Null,
             pending: Some(pending),
+            answered: 0,
             sequence: 20_000 + u64::from(name) * 1_000,
             time: u32::from(name) * 1_000_000,
             next: Instant::now(),
-        };
-        (client, offer.to_sdp_string())
+        }
     }
 
     pub fn accept(&mut self, reply: &Value) {
@@ -457,6 +524,30 @@ impl Client {
         self.sequence
     }
 
+    /// Send one frame of a picture in `packets` parts.
+    pub fn show(&mut self, packets: usize, key: bool) {
+        let Some(mid) = self.publish else { return };
+        self.time = self.time.wrapping_add(3_000);
+        for part in 0..packets {
+            self.sequence += 1;
+            let mut payload = vec![0x55; self.frame.max(4)];
+            // The VP8 descriptor and the first byte of the frame, where a zero in
+            // the last bit means a key frame.
+            let start = if part == 0 { 0x10 } else { 0 };
+            payload[..4].copy_from_slice(&[start, u8::from(!key), self.name, self.note]);
+            self.send(mid, None, payload);
+        }
+    }
+
+    /// Ask for a key frame, as a browser does that cannot decode.
+    pub fn want_key(&mut self) {
+        let mid = self.slots[0];
+        if let Some(stream) = self.rtc.direct_api().stream_rx_by_mid(mid, None) {
+            stream.request_keyframe(KeyframeRequestKind::Pli);
+        }
+        self.poll();
+    }
+
     /// Send one 20 ms frame, if this client can.
     pub fn say(&mut self) {
         let Some(mid) = self.publish else { return };
@@ -467,7 +558,9 @@ impl Client {
 
     pub fn say_as(&mut self, mid: Mid, ssrc: Option<Ssrc>) {
         let mut payload = vec![0x55; self.frame];
-        payload[..2].copy_from_slice(&[self.name, self.note]);
+        let text = [0x10, 0, self.name, self.note];
+        let text = &text[if self.video { 0 } else { 2 }..];
+        payload[..text.len()].copy_from_slice(text);
         self.send(mid, ssrc, payload);
     }
 
@@ -493,6 +586,7 @@ impl Client {
             Instant::now(),
             payload,
         )
+        .nackable(self.video)
         .ext_vals(extensions);
         let mut direct = self.rtc.direct_api();
         let stream = match ssrc {
@@ -510,6 +604,9 @@ impl Client {
                 Ok((length, source)) => {
                     self.datagrams += 1;
                     if buffer[0] >> 6 == 2 && !(192..=223).contains(&buffer[1]) {
+                        if std::mem::take(&mut self.lose) {
+                            continue;
+                        }
                         self.largest = self.largest.max(length);
                     }
                     let receive = Receive {
@@ -528,7 +625,14 @@ impl Client {
         }
         if self.talking && self.connected && Instant::now() >= self.next {
             self.next = Instant::now() + FRAME;
-            self.say();
+            if self.video {
+                // A browser answers a request with its next frame.
+                let key = self.asked.len() != self.answered;
+                self.answered = self.asked.len();
+                self.show(if key { 3 * self.parts } else { self.parts }, key);
+            } else {
+                self.say();
+            }
         }
         self.poll();
     }
@@ -546,12 +650,15 @@ impl Client {
                         .send_to(&datagram.contents, datagram.destination);
                 }
                 Output::Event(Event::Connected) => self.connected = true,
+                Output::Event(Event::KeyframeRequest(_)) => self.asked.push(Instant::now()),
                 Output::Event(Event::RtpPacket(packet)) => {
                     let slot = self.slot_of(packet.header.ssrc);
+                    let text = &packet.payload[if self.video { 2 } else { 0 }..];
                     self.heard.push(Heard {
                         slot,
-                        from: packet.payload[0],
-                        note: packet.payload[1],
+                        from: text[0],
+                        note: text[1],
+                        key: self.video && packet.payload[..2] == [0x10, 0],
                         seq: *packet.seq_no,
                         time: packet.header.timestamp,
                     });
@@ -610,6 +717,21 @@ pub fn join(gateway: &mut Gateway, name: u8, community: &str, channel: &str) -> 
     let reply = gateway.open(&claims(community, channel, "publish"), &offer);
     client.accept(&reply);
     client.talking = true;
+    client
+}
+
+/// A voice client and its claims, which a picture of the same member needs.
+pub fn join_with(gateway: &mut Gateway, name: u8, claims: &Value) -> Client {
+    let (mut client, offer) = Client::new(name, true);
+    client.accept(&gateway.open(claims, &offer));
+    client.talking = true;
+    client
+}
+
+/// Send or watch a picture with a good grant.
+pub fn picture(gateway: &mut Gateway, name: u8, voice: &Value, source: &str, seat: &str) -> Client {
+    let (mut client, offer) = Client::picture(name, seat == "send");
+    client.accept(&gateway.open(&picture_claims(voice, source, seat), &offer));
     client
 }
 

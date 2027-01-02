@@ -4,16 +4,18 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use str0m::format::detect_vp8_keyframe;
 use str0m::rtp::RtpPacket;
 
 use crate::config::{Community, Limits};
 use crate::contract::{LARGEST_DATAGRAM, MAX_PUBLISHERS, SLOTS};
 use crate::ended::Ended;
-use crate::grant::{self, Binding, Role, Room, SeatId};
+use crate::grant::{self, Binding, Grant, Role, Room, SeatId};
 use crate::meter::{Allowance, Voice};
 use crate::offer;
 use crate::peer::{self, Net, Peer};
 use crate::slots::{self, Position, Slot};
+use crate::video::Picture;
 use crate::wire::{Event, Open, Place, Reason, Refusal, Reply, Request};
 
 /// A transport that has not connected by then never will.
@@ -61,15 +63,43 @@ struct Seat {
     slots: [Slot; SLOTS],
     /// Speakers without a slot, because the free ones are resting.
     waiting: Vec<SeatId>,
+    /// For a camera or screen, which uses none of the voice fields above.
+    picture: Option<Picture>,
 }
 
 impl Seat {
+    fn new(open: &Open, community: usize, grant: Grant, peer: Peer, now: Clock) -> Self {
+        Self {
+            binding: grant.binding,
+            community,
+            channel: open.channel.as_str().into(),
+            issued_at: grant.issued_at,
+            expires_at: grant.expires_at,
+            deadline: now.mono + Duration::from_millis(grant.expires_at - now.wall),
+            connect_by: now.mono + CONNECT_WITHIN,
+            confirm_by: None,
+            announced: false,
+            muted: open.muted,
+            deafened: open.deafened,
+            voice: Voice::default(),
+            allowance: Allowance::new(now.mono),
+            peer,
+            slots: Default::default(),
+            waiting: Vec::new(),
+            picture: None,
+        }
+    }
+
+    /// Whether this is a voice seat of that room.
     fn is_in(&self, community: usize, channel: &str) -> bool {
-        self.community == community && *self.channel == *channel
+        self.picture.is_none() && self.community == community && *self.channel == *channel
     }
 
     fn wake(&self) -> Instant {
         let mut wake = self.peer.wake().min(self.deadline);
+        if let Some(at) = self.picture.as_ref().and_then(|p| p.keys.wake()) {
+            wake = wake.min(at);
+        }
         if !self.peer.is_ready() {
             wake = wake.min(self.connect_by);
         }
@@ -186,11 +216,7 @@ impl Engine {
         let grant = self
             .verify(community, &open.channel, &open.grant, now)
             .ok_or(Refusal::Grant)?;
-        let binding = grant.binding;
-        // The engine cannot pass a camera or screen on yet.
-        if binding.role.is_picture() {
-            return Err(Refusal::Grant);
-        }
+        let binding = &grant.binding;
         if self.find(binding.seat_id).is_some()
             || self
                 .ended
@@ -199,11 +225,16 @@ impl Engine {
             return Err(Refusal::Ended);
         }
 
+        if binding.role.is_picture() {
+            return self.open_picture(open, community, grant, now);
+        }
+
         let in_room = |s: &&Seat| s.is_in(community, &open.channel);
-        let same_member =
-            |s: &&Seat| s.community == community && s.binding.member == binding.member;
+        let same_member = |s: &&Seat| {
+            s.picture.is_none() && s.community == community && s.binding.member == binding.member
+        };
         let room = self.seats.iter().filter(in_room).count();
-        if self.seats.len() >= self.limits.seats
+        if self.voices() >= self.limits.seats
             || room >= self.limits.seats_per_room
             || (room == 0 && self.rooms() >= self.limits.rooms)
             || self.seats.iter().filter(same_member).count() >= self.limits.seats_per_member
@@ -253,24 +284,74 @@ impl Engine {
             hears,
             heard_by,
         };
-        self.seats.push(Seat {
-            binding,
-            community,
-            channel: open.channel.as_str().into(),
-            issued_at: grant.issued_at,
-            expires_at: grant.expires_at,
-            deadline: now.mono + Duration::from_millis(grant.expires_at - now.wall),
-            connect_by: now.mono + CONNECT_WITHIN,
-            confirm_by: None,
-            announced: false,
-            muted: open.muted,
-            deafened: open.deafened,
-            voice: Voice::default(),
-            allowance: Allowance::new(now.mono),
-            peer,
-            slots,
-            waiting: Vec::new(),
+        let mut seat = Seat::new(open, community, grant, peer, now);
+        seat.slots = slots;
+        self.seats.push(seat);
+        Ok(reply)
+    }
+
+    /// Open a seat for one camera or screen, beside the voice seat of the member.
+    fn open_picture(
+        &mut self,
+        open: &Open,
+        community: usize,
+        grant: Grant,
+        now: Clock,
+    ) -> Result<Reply, Refusal> {
+        let binding = &grant.binding;
+        let role = binding.role;
+        // There is nothing to mute. Closing the seat stops the picture.
+        if open.muted || open.deafened {
+            return Err(Refusal::Grant);
+        }
+        // The newest one, because the gateway may be about to close an older one.
+        let voice = self.seats.iter().rev().find(|s| {
+            s.is_in(community, &open.channel)
+                && s.binding.member == binding.member
+                && s.binding.generation == binding.generation
+                && s.binding.session == binding.session
         });
+        let mut needs = vec![voice.ok_or(Refusal::Unknown)?.binding.seat_id];
+
+        let pictures = || {
+            let all = self.seats.iter().filter(|s| s.picture.is_some());
+            all.filter(|s| s.community == community && *s.channel == *open.channel)
+        };
+        let source = match role {
+            Role::Send(source) | Role::Watch(source) => source,
+            Role::Listen | Role::Publish => return Err(Refusal::Grant),
+        };
+        let sender = pictures().find(|s| s.binding.role == Role::Send(source));
+        let full = match (role, sender) {
+            (Role::Watch(_), None) => return Err(Refusal::Unknown),
+            (Role::Watch(_), Some(sender)) => {
+                needs.push(sender.binding.seat_id);
+                let viewers = pictures().filter(|s| s.binding.role == role);
+                viewers.count() >= self.limits.viewers_per_picture
+            }
+            (_, sender) => sender.is_some(),
+        };
+        if full
+            || pictures().any(|s| s.binding.role == role && s.binding.member == binding.member)
+            || self.seats.len() - self.voices() >= self.limits.pictures
+            || !self.ended.has_room(self.seats.len())
+        {
+            return Err(Refusal::Limit);
+        }
+
+        let plan = offer::check(&open.sdp, role).ok_or(Refusal::Offer)?;
+        let (peer, sdp) =
+            Peer::open(&plan, role, self.net.local, now.mono).ok_or(Refusal::Offer)?;
+        let reply = Reply::Answer {
+            seat_id: binding.seat_id.to_string(),
+            expires_at: grant.expires_at,
+            sdp,
+            hears: Vec::new(),
+            heard_by: Vec::new(),
+        };
+        let mut seat = Seat::new(open, community, grant, peer, now);
+        seat.picture = Some(Picture::new(needs));
+        self.seats.push(seat);
         Ok(reply)
     }
 
@@ -315,6 +396,10 @@ impl Engine {
     fn set(&mut self, seat: SeatId, muted: bool, deafened: bool) -> Result<Reply, Refusal> {
         let index = self.find(seat).ok_or(Refusal::Unknown)?;
         let held = &mut self.seats[index];
+        if held.picture.is_some() {
+            let plain = !muted && !deafened;
+            return plain.then_some(Reply::Done).ok_or(Refusal::Unknown);
+        }
         held.muted = muted;
         held.deafened = deafened;
         if held.is_silent() {
@@ -352,6 +437,8 @@ impl Engine {
                     self.events.push(Event::Connected {
                         seat_id: seat.binding.seat_id.to_string(),
                     });
+                }
+                if seat.announced && seat.picture.is_none() {
                     self.events.push(Event::Speaking {
                         seat_id: seat.binding.seat_id.to_string(),
                         speaking: seat.voice.is_speaking(),
@@ -366,8 +453,12 @@ impl Engine {
 
     fn health(&self) -> Reply {
         Reply::Health {
-            seats: self.seats.len(),
-            connected: self.seats.iter().filter(|s| s.announced).count(),
+            seats: self.voices(),
+            connected: self
+                .seats
+                .iter()
+                .filter(|s| s.announced && s.picture.is_none())
+                .count(),
             rooms: self.rooms(),
             max_seats: self.limits.seats,
         }
@@ -404,8 +495,10 @@ impl Engine {
         let Some(index) = owner else { return };
         let seat = &mut self.seats[index];
         let packet = seat.peer.receive(input, source, bytes, &self.net, now.mono);
-        if let Some(packet) = packet {
-            self.forward(index, &packet, now);
+        match (packet, seat.binding.role) {
+            (Some(packet), Role::Send(_)) => self.show(index, &packet, now),
+            (Some(packet), _) => self.forward(index, &packet, now),
+            (None, _) => {}
         }
     }
 
@@ -443,6 +536,65 @@ impl Engine {
             };
             if let Some(rewritten) = listener.slots[slot].rewrite(position, now.mono) {
                 listener.peer.write(slot, &rewritten, packet, now.mono);
+            }
+        }
+    }
+
+    /// Pass one packet of a camera or screen on to everybody who watches it.
+    fn show(&mut self, from: usize, packet: &RtpPacket, now: Clock) {
+        let seat = &mut self.seats[from];
+        let Some(picture) = &mut seat.picture else {
+            return;
+        };
+        if now.mono >= seat.deadline {
+            return;
+        }
+        let position = Position {
+            ssrc: *packet.header.ssrc,
+            seq: *packet.seq_no,
+            time: packet.header.timestamp,
+        };
+        let key = detect_vp8_keyframe(&packet.payload);
+        if key {
+            picture.keys.arrived();
+        }
+        let sender = seat.binding.seat_id;
+        for viewer in self.seats.iter_mut().filter(|s| s.announced) {
+            if let Some(picture) = &mut viewer.picture
+                && picture.watches(sender)
+                && let empty = packet.payload.is_empty()
+                && let Some(rewritten) = picture.follow.rewrite(position, key, empty)
+            {
+                viewer.peer.write(0, &rewritten, packet, now.mono);
+            }
+        }
+    }
+
+    /// Collect what viewers need and ask the senders, each at most once a second.
+    fn ask_for_keys(&mut self, now: Instant) {
+        let mut wishes: Vec<(SeatId, bool)> = Vec::new();
+        for seat in &mut self.seats {
+            let wish = seat.peer.take_key_wish();
+            if let Some(picture) = &seat.picture
+                && let Some(sender) = picture.needs.get(1)
+            {
+                let blind = seat.announced && picture.follow.is_waiting();
+                if wish || blind {
+                    wishes.push((*sender, blind));
+                }
+            }
+        }
+        for seat in self.seats.iter_mut().filter(|s| s.announced) {
+            let Some(picture) = &mut seat.picture else {
+                continue;
+            };
+            let id = seat.binding.seat_id;
+            let mut mine = wishes.iter().filter(|(sender, _)| *sender == id);
+            if mine.clone().next().is_some() {
+                picture.keys.want();
+            }
+            if picture.keys.due(mine.any(|(_, blind)| *blind), now) {
+                seat.peer.ask_for_key(now);
             }
         }
     }
@@ -489,6 +641,7 @@ impl Engine {
                 self.events.push(Event::Speaking { seat_id, speaking });
             }
         }
+        self.ask_for_keys(now.mono);
         self.ended.prune(now.mono);
     }
 
@@ -507,6 +660,11 @@ impl Engine {
         for listener in &mut self.seats {
             listener.waiting.retain(|speaker| *speaker != gone);
         }
+    }
+
+    /// The seats that are not for a camera or screen.
+    fn voices(&self) -> usize {
+        self.seats.iter().filter(|s| s.picture.is_none()).count()
     }
 
     /// Change the slot that `speaker` holds at every listener.
@@ -555,7 +713,9 @@ impl Engine {
                 .iter()
                 .any(|s| s.is_in(seat.community, &seat.channel))
         };
-        self.seats.iter().enumerate().filter(first_of_room).count()
+        let voices = self.seats.iter().enumerate();
+        let voices = voices.filter(|(_, s)| s.picture.is_none());
+        voices.filter(first_of_room).count()
     }
 }
 
