@@ -1,7 +1,8 @@
 // The microphone, speaker and volume that the member chose in Discord. Only reads
-// Discord's store. Whatever it cannot tell is the system's default.
+// Discord's store. Whatever it cannot tell is the system's default, except the camera.
 import { MediaEngineStore } from "@webpack/common";
 
+import { cameraDevice, CHOICE_UNKNOWN } from "./mediaCapture";
 import { captureVoice, playVoice, type VoicePlayback } from "./voiceAudio";
 
 interface Choice { id: string; name: string; }
@@ -16,13 +17,14 @@ function read<T>(ask: () => T, otherwise: T): T {
 
 const chosen = {
     audioinput: () => read<Choice | undefined>(() => MediaEngineStore.getInputDevices()[MediaEngineStore.getInputDeviceId()], undefined),
-    audiooutput: () => read<Choice | undefined>(() => MediaEngineStore.getOutputDevices()[MediaEngineStore.getOutputDeviceId()], undefined)
+    audiooutput: () => read<Choice | undefined>(() => MediaEngineStore.getOutputDevices()[MediaEngineStore.getOutputDeviceId()], undefined),
+    videoinput: (id?: string) => read<Choice | undefined>(() => MediaEngineStore.getVideoDevices()[id!], undefined)
 };
 
 // Discord's desktop app has an audio engine with its own IDs, so there only the name
 // tells. Chromium adds the USB IDs to it. Two devices with one name decide nothing.
-async function chromiumId(kind: keyof typeof chosen) {
-    const choice = chosen[kind]();
+async function chromiumId(kind: keyof typeof chosen, id?: string) {
+    const choice = chosen[kind](id);
     if (!choice || choice.id === "default") return undefined;
     const devices = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter(device => device.kind === kind);
     if (devices.some(({ deviceId }) => deviceId === choice.id)) return choice.id;
@@ -44,6 +46,16 @@ export async function captureChosen(): Promise<MediaStream> {
         throw error;
     });
 }
+
+/** The stored choice. `getVideoDeviceId` names any other camera instead if the chosen one is unplugged. */
+async function cameraId() {
+    const id = read<unknown>(() => MediaEngineStore.getSettings().videoDeviceId, undefined);
+    if (id === "default") return undefined;
+    if (typeof id !== "string" || !id) throw new DOMException("Discord's choice cannot be read", CHOICE_UNKNOWN);
+    // Chromium says itself whether it has a camera with this ID, and opens no other one.
+    return await chromiumId("videoinput", id) ?? id;
+}
+export const chosenCamera = cameraDevice(cameraId);
 
 // Discord goes up to 200 percent, a media element only to 100.
 const volume = () => Math.min(Math.max(read(() => MediaEngineStore.getOutputVolume(), 100), 0), 100) / 100;

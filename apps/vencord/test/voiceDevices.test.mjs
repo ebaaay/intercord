@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
+import { CHOICE_UNKNOWN } from "../plugin/mediaCapture.ts";
 import { createRuntime } from "./componentRuntime.mjs";
 
 const device = (kind, deviceId, label) => ({ kind, deviceId, label });
@@ -22,8 +23,9 @@ function setup({ input = "default", output = "default", volume = 100, devices = 
         isEnabled: () => true, isSelfMute: () => false, isSelfDeaf: () => false, getMode: () => "VOICE_ACTIVITY", getSettings: () => ({ mute: false }),
         addChangeListener: run => listeners.add(run), removeChangeListener: run => listeners.delete(run), ...broken
     };
-    const module = createRuntime({ globals: { navigator: { mediaDevices: { enumerateDevices: async () => devices } } } }).load("voiceDevices.ts", "", {
+    const module = createRuntime({ globals: { DOMException, navigator: { mediaDevices: { enumerateDevices: async () => devices } } } }).load("voiceDevices.ts", "", {
         MediaEngineStore: store,
+        CHOICE_UNKNOWN, cameraDevice: id => id,
         async captureVoice(settings) { asked.push({ ...settings }); return capture?.(settings) ?? "stream"; },
         playVoice() {
             const seen = { stopped: 0 };
@@ -50,6 +52,25 @@ test("the chosen microphone is found by its ID or its name, and by nothing vague
         assert.equal(await captureChosen(), "stream");
         assert.deepEqual(asked, [{ ...processing, ...deviceId && { deviceId } }], JSON.stringify(options));
     }
+});
+
+test("the camera is the one that was chosen, also when Discord would take another one", async () => {
+    const cameras = [device("videoinput", "v1", "Desk (Acme) (1234:abcd)"), device("videoinput", "v2", "Virtual")];
+    const find = (chosen, { devices = cameras, known = { v1: { id: "v1", name: "Desk" }, v2: { id: "v2", name: "Virtual" } } } = {}) => setup({ devices, store: {
+        getSettings: () => ({ videoDeviceId: chosen }), getVideoDevices: () => known,
+        // As Discord: the first one if the chosen one is not there.
+        getVideoDeviceId: () => known[chosen]?.id ?? Object.keys(known)[0]
+    } }).chosenCamera();
+    assert.equal(await find("default"), undefined, "never chosen");
+    assert.equal(await find("v2"), "v2");
+    assert.equal(await find("gone"), "gone", "Chromium has to look for it, and finds nothing");
+    assert.equal(await find("v2", { devices: [], known: { default: { id: "default", name: "No Video Devices" } } }), "v2");
+    // IDs of Discord's own engine. A name that two cameras have decides nothing.
+    const own = { d1: { id: "d1", name: "Desk (Acme)" } };
+    assert.equal(await find("d1", { known: own }), "v1");
+    assert.equal(await find("d1", { known: own, devices: [...cameras, device("videoinput", "v3", "Desk (Acme)")] }), "d1");
+    for (const unread of [undefined, null, "", 1]) await assert.rejects(find(unread), { name: CHOICE_UNKNOWN });
+    await assert.rejects(setup({ store: { getSettings: undefined } }).chosenCamera(), { name: CHOICE_UNKNOWN });
 });
 
 test("a store that changed means the system's default", async () => {
