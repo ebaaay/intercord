@@ -101,6 +101,15 @@ defmodule Intercord.Gateway.VoiceLeases do
   """
   def held(scope, token, now \\ System.system_time(:millisecond)), do: call({:held, scope, token, now})
 
+  @doc """
+  Renew the lease of a token, for the client process that has the seat. It asks the
+  worker with the ID of its sign-in and keeps no bearer, which changes during a long
+  call. `stamp` is the one that the lease had before the worker was asked. After a
+  review in between the answer is `{:error, :changed}`: ask the worker again.
+  """
+  def extend(scope, token, session_expires, started_at, stamp),
+    do: call({:extend, scope, token, session_expires, started_at, stamp})
+
   @doc "End the lease of a token as `:leave`, for the same process."
   def give_up(scope, token), do: call({:give_up, scope, token})
 
@@ -290,19 +299,19 @@ defmodule Intercord.Gateway.VoiceLeases do
     state = expire(state, token, now)
 
     case state.leases[token] do
-      %{scope: ^scope, session: ^session, stamp: current}
-      when not is_nil(stamp) and stamp != current ->
-        {:reply, {:error, :changed}, state}
+      %{scope: ^scope, session: ^session} = lease -> lengthen(state, token, lease, session_expires, started_at, stamp, now)
+      _ -> {:reply, {:error, :expired}, state}
+    end
+  end
 
-      %{scope: ^scope, session: ^session} = old when session_expires > now ->
-        # Renewals can arrive out of order. A grant may already carry the later
-        # expiry, and a cancellation must never list an earlier one.
-        expires_at = max(old.expires_at, min(started_at + @ttl_ms, session_expires))
-        lease = %{old | expires_at: expires_at, session_expires: max(old.session_expires, session_expires)}
-        {:reply, {:ok, Map.put(lease, :token, token)}, put_in(state.leases[token], lease)}
+  def handle_call({:extend, scope, token, session_expires, started_at, stamp}, _from, state)
+      when is_integer(session_expires) and is_integer(started_at) and is_reference(stamp) do
+    now = System.system_time(:millisecond)
+    state = expire(state, token, now)
 
-      _ ->
-        {:reply, {:error, :expired}, state}
+    case state.leases[token] do
+      %{scope: ^scope} = lease -> lengthen(state, token, lease, session_expires, started_at, stamp, now)
+      _ -> {:reply, {:error, :expired}, state}
     end
   end
 
@@ -388,6 +397,19 @@ defmodule Intercord.Gateway.VoiceLeases do
 
     {:noreply, state}
   end
+
+  defp lengthen(state, _, %{stamp: current}, _, _, stamp, _) when stamp != nil and stamp != current,
+    do: {:reply, {:error, :changed}, state}
+
+  defp lengthen(state, token, old, session_expires, started_at, _, now) when session_expires > now do
+    # Renewals can arrive out of order. A grant may already carry the later
+    # expiry, and a cancellation must never list an earlier one.
+    expires_at = max(old.expires_at, min(started_at + @ttl_ms, session_expires))
+    lease = %{old | expires_at: expires_at, session_expires: max(old.session_expires, session_expires)}
+    {:reply, {:ok, Map.put(lease, :token, token)}, put_in(state.leases[token], lease)}
+  end
+
+  defp lengthen(state, _, _, _, _, _, _), do: {:reply, {:error, :expired}, state}
 
   defp full?(leases, channel, seat) do
     seats = for {_, %{channel: ^channel} = lease} <- leases, do: lease.seat
