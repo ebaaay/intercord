@@ -79,7 +79,7 @@ defmodule Intercord.Gateway.VoicePicturesTest do
     assert attempt(%{ann | session: person().session}, "camera", "send") == {:error, :leave}
     camera = enter(:camera, %{person: Map.take(ann, [:member, :session]), source: "camera", seat: "send"})
     # The SFU does not have the picture yet.
-    assert attempt(ann, "camera", "watch") == {:error, :leave}
+    assert attempt(ann, "camera", "watch") == {:error, :lost}
     offer(camera)
     {from, _} = opened(camera)
     answer(from, camera)
@@ -88,6 +88,54 @@ defmodule Intercord.Gateway.VoicePicturesTest do
     assert attempt(ann, "screen", "watch") == {:error, :leave}
     assert :sys.get_state(VoiceLeases).reservations == %{}
     assert map_size(settle(calls).seats) == 3
+  end
+
+  test "a viewer hears whether the picture was stopped or lost, also one who asks too late", %{calls: calls} do
+    watching = fn seat, name -> show(name, seat, "camera", "watch") end
+
+    for {cause, told} <- [
+          {&finish/1, :leave},
+          {&VoiceLeases.finish_review(@scope, [&1.lease.token], []), :leave},
+          {&VoiceLeases.revoke(@scope, &1.lease.token, &1.session, :denied), :leave},
+          {fn seat -> offer(seat) end, :leave},
+          {&event(calls, {:closed, &1.id, :media}), :lost},
+          {&event(calls, {:closed, &1.id, :lost}), :lost},
+          {&event(calls, {:closed, &1.id, :expired}), :lost},
+          {&enter(:again, %{person: Map.take(&1, [:member, :session]), source: "camera", seat: "send"}), :lost},
+          {fn seat ->
+             VoiceClient.stop(seat.pid)
+             send(calls, {:held, seat.id, elem(settle(calls).seats[seat.id].socket, 1)})
+           end, :lost}
+        ] do
+      {ann, bob} = room()
+      camera = show(:camera, ann, "camera")
+      viewer = watching.(bob, :viewer)
+      cause.(camera)
+      ended(:viewer, told)
+      refute live?(viewer)
+      assert attempt(bob, "camera", "watch") == {:error, told}
+      # Another picture and another room know nothing of it.
+      assert attempt(bob, "screen", "watch") == {:error, :leave}
+
+      # After a new one that is stopped, nobody waits any more.
+      if told == :lost do
+        again = show(:camera, ann, "camera", "send", %{takeover: true})
+        finish(again)
+        assert attempt(bob, "camera", "watch") == {:error, :leave}
+      end
+
+      :ok = VoiceLeases.cancel_authority(@scope)
+      settle(calls)
+      flush()
+      :sys.replace_state(calls, &%{&1 | budgets: %{}})
+    end
+
+    # And not for ever.
+    {ann, bob} = room()
+    event(calls, {:closed, show(:camera, ann, "camera").id, :media})
+    settle(calls)
+    :sys.replace_state(VoiceLeases, fn state -> %{state | lost: Map.new(state.lost, fn {place, at} -> {place, at - 45_000} end)} end)
+    assert attempt(bob, "camera", "watch") == {:error, :leave}
   end
 
   test "a second camera is refused, whoever wants to send it" do

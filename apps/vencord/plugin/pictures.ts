@@ -12,6 +12,7 @@ import { createWires, type WireNative } from "./voiceWire.ts";
 /** How long a lost picture tries to come back, and how long its viewers wait for it. */
 const RETURN_MS = 30_000;
 const AGAIN_MS = 45_000;
+const LOOK_MS = 1000;
 /** A double click on "turn off" must not turn it on again. */
 const DOUBLE_CLICK_MS = 500;
 export const sources = ["camera", "screen"] as const satisfies PictureSource[];
@@ -147,8 +148,8 @@ export function createPictures({ voice, native, capture, send, receive, newKey, 
         shared = { ...shared, [source]: { phase: "starting", track } };
         const line = connection(source, "send", peer => send(peer, source, picture), (phase, ended) => {
             if (lines.send.get(source) !== line) return;
-            // The member's own stop does not come through here, so this is the host's or the main process's doing.
-            if (!phase) return stopSharing(source, { reason: ended === "leave" ? "unavailable" : ended! });
+            // The member's own stop does not come through here, so these two are the host's or the main process's doing.
+            if (!phase) return stopSharing(source, { reason: ended === "leave" || ended === "lost" ? "unavailable" : ended! });
             shared = { ...shared, [source]: { phase, track: picture } };
             notify();
         });
@@ -163,10 +164,12 @@ export function createPictures({ voice, native, capture, send, receive, newKey, 
         const { member } = watched[source] ?? {};
         drop("watch", source);
         again.delete(source);
-        // It ended there. If that was only the connection, the same member shows it again soon.
-        if (reason === "leave" && member) again.set(source, { member, until: devices.now() + AGAIN_MS });
-        else if (reason) problem = { source, seat: "watch", reason };
+        // Somebody who stopped may show something else next. Only a lost picture is still the one that was chosen.
+        if (reason === "lost" && member) again.set(source, { member, until: devices.now() + AGAIN_MS });
+        else if (reason && reason !== "leave") problem = { source, seat: "watch", reason };
         notify();
+        // It may be back already. Not at once, because the list of people can still be the old one.
+        if (reason === "lost") setTimeout(callChanged, LOOK_MS);
     }
 
     function open(source: PictureSource, member: string) {
@@ -208,8 +211,8 @@ export function createPictures({ voice, native, capture, send, receive, newKey, 
         if (!call || phase !== "connected" || !participants.size) return;
         for (const source of sources) {
             const member = shows(source), mine = watched[source], wanted = again.get(source);
-            // Another member's picture is another choice.
-            if (mine && mine.member !== member) stopWatching(source, "leave");
+            // Another member's picture is another choice. If nobody shows one, the host is about to say why.
+            if (mine && member && mine.member !== member) stopWatching(source, "leave");
             else if (!mine && wanted) {
                 if (wanted.until === Infinity) wanted.until = devices.now() + AGAIN_MS;
                 if (wanted.until < devices.now()) again.delete(source);

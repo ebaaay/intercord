@@ -40,7 +40,8 @@ export type VoiceVersion = 1 | 2;
 export type VoiceSeat = "listen" | "publish";
 export type PictureSource = "camera" | "screen";
 export type PictureSeat = "send" | "watch";
-export type VoiceClosedReason = typeof closedReasons[number];
+/** `lost` is only for a viewer: the picture was not stopped, and may come back. */
+export type VoiceClosedReason = typeof closedReasons[number] | "lost";
 
 export interface VoiceTurn {
     urls: string[];
@@ -203,6 +204,7 @@ function validInV2(value: Record<string, unknown>, from: keyof VoiceSignals): bo
         return shown.filter(entry => entry.camera).length <= 1 && shown.filter(entry => entry.screen).length <= 1 &&
             validParticipants(shown.map(({ member, muted, deafened, slot }) => ({ member, muted, deafened, slot })), value.left);
     }
+    if (from === "gateway" && value.type === "closed" && value.reason === "lost") return exact(value, ["version", "seq", "type", "reason"]);
     return undefined;
 }
 

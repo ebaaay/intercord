@@ -11,6 +11,7 @@ export const noPanel = "Intercord can’t show calls in this version of Discord 
 
 const ends: Record<VoiceEnd, string | undefined> = {
     leave: undefined,
+    lost: undefined,
     session: "Your sign-in to this community has ended. Sign in again to join.",
     denied: "You don’t have permission to join this voice channel.",
     expired: "The call was lost.",

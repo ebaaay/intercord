@@ -56,7 +56,7 @@ test("voice signaling matches every shared vector", () => {
     checkVectors(vectorsV2, parseVoiceSignalV2Json);
 });
 
-test("version 2 changes nothing but the join of a picture and the participants", () => {
+test("version 2 changes nothing but the join of a picture, the participants and one reason", () => {
     const inV2 = text => text.replaceAll('"version":1', '"version":2');
     let same = 0;
     for (const { name, from, seq, ok, frame } of vectors.frames) {

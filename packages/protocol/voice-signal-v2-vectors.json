@@ -1,6 +1,6 @@
 {
   "about": "What version 2 of the voice signaling adds: camera and screen. Same format as voice-signal-vectors.json, which both suites also run with 2 as the version.",
-  "digest": "0b5edbbdffef43fee03145a0462d532ddf83a1438d599784767701bce0b468a6",
+  "digest": "63951dce7b5395a3b0f38791e5c06ae67d75c371ef78a3df1e888678e1c9283e",
   "frames": [
     {"name":"camera to send","from":"client","seq":1,"ok":true,"frame":"{\"version\":2,\"seq\":1,\"type\":\"join\",\"channel_id\":\"voice-1\",\"source\":\"camera\",\"seat\":\"send\",\"takeover\":true,\"resume\":false}"},
     {"name":"screen to send","from":"client","seq":1,"ok":true,"frame":"{\"version\":2,\"seq\":1,\"type\":\"join\",\"channel_id\":\"voice-1\",\"source\":\"screen\",\"seat\":\"send\",\"takeover\":true,\"resume\":false}"},
@@ -71,7 +71,11 @@
     {"name":"nobody changed","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":2,\"seq\":1,\"type\":\"participants\",\"set\":[],\"left\":[]}"},
     {"name":"only left","from":"gateway","seq":1,"ok":true,"frame":"{\"version\":2,\"seq\":1,\"type\":\"participants\",\"set\":[],\"left\":[\"m_ddddddddddddddddddddddddddddddddddddddddddA\"]}"},
     {"name":"64 participants","from":"gateway","seq":1,"ok":true,"frame":"{\"version\":2,\"seq\":1,\"type\":\"participants\",\"set\":[{\"member\":\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\",\"muted\":false,\"deafened\":false,\"slot\":null,\"camera\":true,\"screen\":false}<<,{\"member\":\"m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb{i}A\",\"muted\":true,\"deafened\":true,\"slot\":null,\"camera\":false,\"screen\":false}*63>>],\"left\":[]}"},
-    {"name":"65 participants","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":2,\"seq\":1,\"type\":\"participants\",\"set\":[{\"member\":\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\",\"muted\":false,\"deafened\":false,\"slot\":null,\"camera\":true,\"screen\":false}<<,{\"member\":\"m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb{i}A\",\"muted\":true,\"deafened\":true,\"slot\":null,\"camera\":false,\"screen\":false}*64>>],\"left\":[]}"}
+    {"name":"65 participants","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":2,\"seq\":1,\"type\":\"participants\",\"set\":[{\"member\":\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\",\"muted\":false,\"deafened\":false,\"slot\":null,\"camera\":true,\"screen\":false}<<,{\"member\":\"m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb{i}A\",\"muted\":true,\"deafened\":true,\"slot\":null,\"camera\":false,\"screen\":false}*64>>],\"left\":[]}"},
+    {"name":"lost picture","from":"gateway","seq":1,"ok":true,"frame":"{\"version\":2,\"seq\":1,\"type\":\"closed\",\"reason\":\"lost\"}"},
+    {"name":"lost picture in version 1","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"closed\",\"reason\":\"lost\"}"},
+    {"name":"lost picture from the client","from":"client","seq":1,"ok":false,"frame":"{\"version\":2,\"seq\":1,\"type\":\"closed\",\"reason\":\"lost\"}"},
+    {"name":"lost picture with more","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":2,\"seq\":1,\"type\":\"closed\",\"reason\":\"lost\",\"member\":\"x\"}"}
   ],
   "streams": [
     {"name":"one picture","from":"client","accepted":4,"frames":["{\"version\":2,\"seq\":1,\"type\":\"join\",\"channel_id\":\"voice-1\",\"source\":\"camera\",\"seat\":\"send\",\"takeover\":true,\"resume\":false}","{\"version\":2,\"seq\":2,\"type\":\"offer\",\"sdp\":\"v=0\\r\\n\"}","{\"version\":2,\"seq\":3,\"type\":\"renew\"}","{\"version\":2,\"seq\":4,\"type\":\"leave\"}"]},

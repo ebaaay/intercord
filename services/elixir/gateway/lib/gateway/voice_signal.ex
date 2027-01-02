@@ -26,6 +26,8 @@ defmodule Intercord.Gateway.VoiceSignal do
   @token ~r/\A[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]\z/
 
   @closed_reasons ~w(leave session denied expired authority full replaced unavailable protocol)
+  # Only for a viewer: the picture was not stopped, and may come back.
+  @closed_reasons_v2 ["lost" | @closed_reasons]
 
   @doc """
   Decode one text frame. `from` is the sender and `seq` the next number expected
@@ -105,6 +107,7 @@ defmodule Intercord.Gateway.VoiceSignal do
       valid?(:gateway, "participants", %{fields | "set" => Enum.map(set, &Map.drop(&1, ["camera", "screen"]))})
   end
 
+  defp valid_v2?(:gateway, "closed", %{"reason" => reason} = fields) when map_size(fields) == 1, do: reason in @closed_reasons_v2
   defp valid_v2?(from, type, fields), do: valid?(from, type, fields)
 
   # The last argument holds every field except version, seq and type.

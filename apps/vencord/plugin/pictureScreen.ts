@@ -22,7 +22,7 @@ function cameraText(error?: string) {
 export function describePicture({ source, seat, reason, error }: PictureProblem): string | undefined {
     // Nobody is told that they have closed the picker.
     if (reason === "capture") return source === "camera" ? cameraText(error) : error === "NotAllowedError" || error === "AbortError" ? undefined : "Your screen couldn’t be shared.";
-    if (reason === "session" || reason === "leave") return undefined;
+    if (reason === "session" || reason === "leave" || reason === "lost") return undefined;
     if (seat === "watch") {
         if (reason === "full") return "Too many people are watching this already.";
         if (reason === "denied" || reason === "authority") return "You don’t have permission to watch this.";

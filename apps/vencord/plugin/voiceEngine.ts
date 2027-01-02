@@ -24,6 +24,8 @@ const MAX_RETRY_MS = 10_000;
 const LATE_MS = 5000;
 /** The longest that a seat lasts without another `ready`. */
 const SEAT_MS = 60_000;
+/** How long the connection of a stopped picture waits for its `leave` to arrive. */
+const LEAVE_MS = 500;
 const MAX_CANDIDATES = 32;
 // Let UDP allocation retry before an early TCP pair can stop Chromium's gathering.
 const UDP_RELAY_GRACE_MS = 2000;
@@ -79,9 +81,13 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         reset();
         if (!old) return;
         stopVoiceCapture(old.stream);
-        old.peer?.close();
+        const says = leaving && old.link?.ready && !old.link.closed;
+        // The voice service sees a closed connection at once, and would tell the viewers of a stopped picture that it
+        // was lost. Its track has ended already, so nothing is shown meanwhile.
+        if (says && old.seat === "send") setTimeout(() => old.peer?.close(), LEAVE_MS);
+        else old.peer?.close();
         for (const playback of old.playbacks) playback.stop();
-        if (leaving && old.link?.ready && !old.link.closed) send(old.link, "leave");
+        if (says) send(old.link!, "leave");
         drop(old.link);
         participants = new Map();
         speaking = new Set();

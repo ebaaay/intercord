@@ -266,7 +266,7 @@ defmodule Intercord.Gateway.VoiceCalls do
     do: {:noreply, if(match?(%{^id => %{stage: :new}}, state.seats), do: end_seat(state, id, :protocol), else: state)}
 
   def handle_info({:held, id, ref}, state),
-    do: {:noreply, if(match?(%{^id => %{socket: {nil, ^ref}}}, state.seats), do: end_seat(state, id, nil), else: state)}
+    do: {:noreply, if(match?(%{^id => %{socket: {nil, ^ref}}}, state.seats), do: end_seat(state, id, :unavailable), else: state)}
 
   # It may hang in a write to its socket, so nothing gentler reaches it.
   def handle_info(:pace, state) do
@@ -315,15 +315,17 @@ defmodule Intercord.Gateway.VoiceCalls do
   defp refusal({:error, reason}) when reason in [:replaced, :full], do: reason
   # What the picture needs has just ended, so this is as if it had come a moment later.
   defp refusal({:error, reason}) when reason in [:no_call, :no_picture], do: :leave
+  defp refusal({:error, :lost}), do: :lost
   defp refusal(_), do: :unavailable
 
   # The SFU knows a seat only when it has opened it. `VoiceLeases` checks the rest.
   defp needed(state, %{source: source, member: member, channel: channel, seat: seat}) do
-    sent? = fn {_, other} -> other.stage == :open and other.lease.channel == channel and sends?(other, source) end
+    opening? = fn {_, other} -> other.stage != :open and other.lease.channel == channel and sends?(other, source) end
 
     cond do
       not match?(%{stage: :open}, state.seats[state.members[member]]) -> {:error, :no_call}
-      seat == "watch" and not Enum.any?(state.seats, sent?) -> {:error, :no_picture}
+      # It is about to be there.
+      seat == "watch" and Enum.any?(state.seats, opening?) -> {:error, :lost}
       true -> :ok
     end
   end

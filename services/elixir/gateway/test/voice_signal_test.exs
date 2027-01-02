@@ -51,7 +51,7 @@ defmodule Intercord.Gateway.VoiceSignalTest do
     check(@vectors_v2, [2])
   end
 
-  test "version 2 changes nothing but the join of a picture and the participants" do
+  test "version 2 changes nothing but the join of a picture, the participants and one reason" do
     same =
       for %{"name" => name, "seq" => seq, "ok" => ok, "frame" => frame} = vector <- @vectors["frames"],
           text = expand(frame),

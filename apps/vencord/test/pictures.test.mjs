@@ -105,8 +105,10 @@ test("a click opens one kind, and only the track that came goes to the host", as
     assert.deepEqual([w.asked, w.live()], [["camera", "screen"], ["camera", "screen"]]);
     w.pictures.stopSharing("camera");
     assert.deepEqual(w.live(), ["screen"], "before anything else has run");
-    assert.equal(w.peers[0].connectionState, "closed");
     await settle();
+    assert.deepEqual([w.sent(w.sockets[0]).at(-1), w.peers[0].connectionState], ["leave", "connected"], "or the voice service would call it lost");
+    await w.wait(500);
+    assert.equal(w.peers[0].connectionState, "closed");
     assert.deepEqual([w.sent(w.sockets[0]).at(-1), w.sockets[0].open, screen.socket.open, screen.peer.connectionState], ["leave", false, true, "connected"]);
 });
 
@@ -159,8 +161,10 @@ for (const [name, end] of Object.entries(ends)) {
         await settle();
         end(w);
         assert.deepEqual([w.live(), w.phases()], [[], [{}, {}]]);
-        for (const { peer } of [camera, watched]) assert.equal(peer.connectionState, "closed");
+        assert.equal(watched.peer.connectionState, "closed");
         await w.allow();
+        await w.wait(500);
+        assert.equal(camera.peer.connectionState, "closed");
         assert.deepEqual(w.live(), [], "the permission came late");
         for (const { socket } of [camera, watched]) assert.deepEqual([w.sent(socket).at(-1), socket.open], ["leave", false]);
         await w.wait(60_000);
@@ -201,7 +205,7 @@ test("when the host says no, the camera closes at once and the member reads why"
 });
 
 test("a picture that the host or the main process ends without a reason is explained too", async t => {
-    for (const end of [({ give }) => give("closed", { reason: "leave" }), (_, w) => w.endLines()]) {
+    for (const end of [({ give }) => give("closed", { reason: "leave" }), ({ give }) => give("closed", { reason: "lost" }), (_, w) => w.endLines()]) {
         const w = setup(t);
         w.show({});
         const { socket } = await w.share("camera");
@@ -272,6 +276,8 @@ test("watching takes a click, and ends when the picture or the member changes", 
     const { socket, peer } = await w.watch("screen");
     assert.deepEqual([socket.sent[0].source, socket.sent[0].seat], ["screen", "watch"]);
     assert.deepEqual([w.state().watched.screen.track, w.state().watched.screen.member, w.asked], [peer.watches, BO, []]);
+    w.show({});
+    assert.deepEqual(w.phases()[1], { screen: "live" }, "the host is about to say why");
     w.show({ screen: CY });
     assert.deepEqual([w.phases()[1], peer.connectionState], [{}, "closed"], "nobody gets a picture that they did not ask for");
     await w.wait(1_000);
@@ -282,7 +288,7 @@ test("a viewer comes back to the same member's picture, but not to another one o
     const w = setup(t);
     w.show({ screen: BO });
     await w.watch("screen");
-    w.sockets[0].give("closed", { reason: "leave" });
+    w.sockets[0].give("closed", { reason: "lost" });
     await settle();
     assert.deepEqual([w.phases()[1], w.state().problem], [{}, undefined]);
     w.show({});
@@ -305,6 +311,8 @@ test("a viewer comes back to the same member's picture, but not to another one o
     await w.accept();
 
     w.show({});
+    w.sockets[2].give("closed", { reason: "lost" });
+    await settle();
     await w.wait(46_000);
     w.show({ screen: BO });
     await settle();
@@ -315,6 +323,35 @@ test("a viewer comes back to the same member's picture, but not to another one o
     w.show({ screen: BO });
     await settle();
     assert.equal(w.sockets.length, 4, "stopped by the member");
+});
+
+test("after a picture that was stopped the viewer clicks again", async t => {
+    const w = setup(t);
+    w.show({ screen: BO });
+    await w.watch("screen");
+    w.show({});
+    w.sockets[0].give("closed", { reason: "leave" });
+    await settle();
+    w.show({ screen: BO });
+    await w.wait(5_000);
+    assert.deepEqual([w.sockets.length, w.phases()[1], w.state().problem], [1, {}, undefined]);
+    await w.watch("screen");
+    assert.equal(w.phases()[1].screen, "live");
+});
+
+test("a lost picture that is back before the host says so is not asked for in a loop", async t => {
+    const w = setup(t);
+    w.show({ screen: BO });
+    await w.watch("screen");
+    w.sockets[0].give("closed", { reason: "lost" });
+    await settle();
+    assert.equal(w.sockets.length, 1);
+    await w.wait(1_000);
+    assert.equal(w.sockets.length, 2);
+    w.sockets[1].give("closed", { reason: "lost" });
+    await settle();
+    await w.wait(999);
+    assert.equal(w.sockets.length, 2);
 });
 
 test("a full picture says so to the viewer", async t => {

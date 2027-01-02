@@ -18,7 +18,8 @@ defmodule Intercord.Gateway.VoiceLeases do
   A camera and a screen have seats of their own, one for each `source` and direction
   (`send` or `watch`). They depend on the voice seat of the same sign-in in the same
   channel, and watching depends on the one who sends. Whatever ends the seat that
-  another one depends on ends both in the same step.
+  another one depends on ends both in the same step. A viewer is told whether the picture
+  was stopped (`:leave`) or only lost its connection (`:lost`), and may then come back.
 
   A sign-in replaces its bearer every few minutes. `follow/3` records that two
   digests belong together, so that a lease and a revocation still find each
@@ -73,13 +74,15 @@ defmodule Intercord.Gateway.VoiceLeases do
   @review_ms 4_750
   # The worker takes so many seats in one question.
   @review_batch 64
+  # Longer than a client tries to bring a lost picture back.
+  @lost_ms 45_000
   # Before the process that asks is started again after a failure.
   @reviewer_pause 100
 
   def start_link(_opts) do
     GenServer.start_link(
       __MODULE__,
-      %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}, first: %{}, reviewers: %{}, turn: 0, gone: %{}},
+      %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}, first: %{}, reviewers: %{}, turn: 0, gone: %{}, lost: %{}},
       name: __MODULE__
     )
   end
@@ -102,7 +105,8 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   For a picture, `seat` is `send` or `watch` and `source` is `camera` or `screen`. A
   second sender of a source in a room is `:full`. The answer is `{:error, :no_call}`
-  without a voice seat and `{:error, :no_picture}` when nobody sends that source.
+  without a voice seat. When nobody sends that source, it is `{:error, :lost}` if the last
+  picture was lost a moment ago, and otherwise `{:error, :no_picture}`.
   """
   def admit(reservation, seat, now \\ System.system_time(:millisecond)) do
     call({:admit, reservation, seat, now})
@@ -303,7 +307,7 @@ defmodule Intercord.Gateway.VoiceLeases do
         {:reply, {:error, :no_call}, state}
 
       seat == "watch" and not sent?(others, channel, request.source) ->
-        {:reply, {:error, :no_picture}, state}
+        {:reply, {:error, if(lost?(state, {entry.scope, channel, request.source}), do: :lost, else: :no_picture)}, state}
 
       Enum.count(others, fn {_, lease} -> picture?(lease) == picture?(request) end) >=
           if(picture?(request), do: @max_pictures, else: @max_leases) ->
@@ -588,9 +592,10 @@ defmodule Intercord.Gateway.VoiceLeases do
     end_leases(state, scope, reason, fn {each, _} -> each == token end)
   end
 
-  # A picture ends for the reason of the voice seat, and with `:leave` for a viewer whose
-  # picture is over. Nothing depends on a viewer, so this ends after two more steps.
-  defp end_leases(state, scope, reason, ends?) do
+  # A picture ends for the reason of the voice seat, and then it is over for its viewers:
+  # the client of a lost call closes the camera for good. Only a picture that is lost by
+  # itself can come back. Nothing depends on a viewer, so this ends after two more steps.
+  defp end_leases(state, scope, reason, ends?, alone \\ true) do
     {ended, leases} = Enum.split_with(state.leases, fn {_, lease} = entry -> lease.scope == scope and ends?.(entry) end)
     state = %{state | leases: Map.new(leases)}
 
@@ -598,13 +603,26 @@ defmodule Intercord.Gateway.VoiceLeases do
       state
     else
       here = Map.filter(state.leases, fn {_, lease} -> lease.scope == scope end)
+      viewers = if alone and reason in [:unavailable, :expired, :replaced], do: :lost, else: :leave
 
       state
+      |> remember_lost(viewers, ended)
       |> notify(scope, :seats, reason, ended)
-      |> end_leases(scope, reason, fn {_, lease} -> picture?(lease) and not in_call?(here, lease) end)
-      |> end_leases(scope, :leave, fn {_, lease} -> lease.seat == "watch" and not sent?(here, lease.channel, lease.source) end)
+      |> end_leases(scope, reason, fn {_, lease} -> picture?(lease) and not in_call?(here, lease) end, false)
+      |> end_leases(scope, viewers, fn {_, lease} -> lease.seat == "watch" and not sent?(here, lease.channel, lease.source) end)
     end
   end
+
+  # For a viewer whose own connection was lost at the same time and who asks again.
+  defp remember_lost(state, viewers, ended) do
+    now = monotonic()
+    places = for {_, %{seat: "send"} = lease} <- ended, do: {lease.scope, lease.channel, lease.source}
+    lost = state.lost |> Map.filter(fn {_, until} -> until > now end) |> Map.drop(places)
+    %{state | lost: if(viewers == :lost, do: Map.merge(lost, Map.new(places, &{&1, now + @lost_ms})), else: lost)}
+  end
+
+  # That clock can be negative.
+  defp lost?(state, place), do: is_map_key(state.lost, place) and state.lost[place] > monotonic()
 
   defp end_session(state, scope, session),
     do: end_leases(state, scope, :session, fn {_, lease} -> lease.session == session end)

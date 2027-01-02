@@ -138,7 +138,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert {:error, :full} = enter.("ben", camera)
     # Again in the same place replaces it. Whoever watched must ask again.
     {:ok, again} = enter.("ann", camera)
-    assert ended() == Enum.sort([{first.seat_id, :replaced}, {watch.seat_id, :leave}])
+    assert ended() == Enum.sort([{first.seat_id, :replaced}, {watch.seat_id, :lost}])
     assert again.seat_id in live() and screen.seat_id in live()
 
     # A second voice seat still replaces the first, and takes the pictures with it.
