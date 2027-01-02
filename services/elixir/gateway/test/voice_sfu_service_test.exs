@@ -183,7 +183,7 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
     # His old slot rests for a while.
     assert people(ann) == %{ann.member => nil, bob.member => 1}
 
-    :ok = VoiceLeases.finish_review(@scope, [again.lease.token], nil)
+    :ok = VoiceLeases.finish_review(@scope, [again.lease.token], [])
     assert_receive {:again, {:closed, :authority}}
     assert VoiceSfu.settled() == :ok
     assert {:ok, %{seats: 2}} = VoiceSfu.health()
@@ -335,7 +335,7 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
 
         # Whoever loses the right hears and sees nothing more.
         seat = Map.fetch!(:sys.get_state(VoiceCalls).seats, :sys.get_state(VoiceCalls).members[ann.member])
-        :ok = VoiceLeases.finish_review(@scope, [seat.lease.token], nil)
+        :ok = VoiceLeases.finish_review(@scope, [seat.lease.token], [])
         assert_receive {:ann, "closed", %{"reason" => "authority"}}, 5_000
         assert VoiceSfu.settled() == :ok
         assert {:ok, %{seats: 0}} = VoiceSfu.health()

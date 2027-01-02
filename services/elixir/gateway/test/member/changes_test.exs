@@ -8,7 +8,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   @pin_route {:community, "/channels/:id/pins/:id"}
 
   # Whether voice seats end when the route changed something or may have. Use
-  # :ends_voice for a route that can take rights from a member.
+  # :ends_voice for a route that can take rights from a member, and :ends_member
+  # for one that takes them all from the member whom it names.
   @expected [
     {"POST", {:community, "/membership/resume"}, :keeps_voice},
     {"POST", {:community, "/membership/join"}, :keeps_voice},
@@ -31,10 +32,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/channel-settings/:id/delete"}, :channels},
     {"PATCH", {:community, "/channel-permissions/:id"}, :channels},
     {"POST", {:community, "/channel-permissions/:id/sync"}, :channels},
-    {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
+    {"POST", {:community, "/moderation/timeouts"}, :ends_member},
     {"POST", {:community, "/moderation/timeout-removals"}, :keeps_voice},
-    {"POST", {:community, "/moderation/kicks"}, :ends_voice},
-    {"POST", {:community, "/bans"}, :ends_voice},
+    {"POST", {:community, "/moderation/kicks"}, :ends_member},
+    {"POST", {:community, "/bans"}, :ends_member},
     {"POST", {:community, "/bans/removals"}, :keeps_voice},
     {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
@@ -315,10 +316,19 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     status = Task.await(task).status
     if Process.whereis(LiveFeed), do: :sys.get_state(LiveFeed)
+    reviewed()
     seats = map_size(:sys.get_state(VoiceLeases).leases)
     told = clients_told()
     refute_received {:"$gen_call", _, _}
     {status, seats, told}
+  end
+
+  # The answer does not wait for the review.
+  defp reviewed do
+    if Enum.any?(:sys.get_state(VoiceLeases).leases, fn {_, lease} -> lease.check != nil end) do
+      Process.sleep(1)
+      reviewed()
+    end
   end
 
   defp clients_told do
@@ -452,7 +462,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {status, map_size(:sys.get_state(VoiceLeases).leases)}
   end
 
-  test "clients are told to reload only after the voice seats have ended" do
+  test "clients are told to reload only after the lease process knows of the change" do
     scope = {"https://intercord.test", id()}
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
@@ -465,7 +475,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {from, _} = command()
       :sys.suspend(VoiceLeases)
       respond(from, reply)
-      # The seats may still be live, so a client that reloads now is too early.
+      # A seat could still be renewed, so a client that reloads now is too early.
       refute_receive {:live, _}, 100
       :sys.resume(VoiceLeases)
       assert Task.await(task).status in [200, 204]

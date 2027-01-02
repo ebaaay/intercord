@@ -181,7 +181,7 @@ defmodule Intercord.Gateway.VoiceRoomsTest do
     ann = join(:ann)
     bob = join(:bob, %{}, [{ann, 0}], [{ann, 0}])
     assert is_map_key(changed(ann).people, bob.member)
-    :ok = VoiceLeases.finish_review(@scope, [bob.lease.token], nil)
+    :ok = VoiceLeases.finish_review(@scope, [bob.lease.token], [])
     assert Map.keys(changed(ann).people) == [ann.member]
     event(calls, {:speaking, bob.id, true})
     event(calls, {:slot, ann.id, bob.id, 3})

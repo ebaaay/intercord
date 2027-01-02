@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.VoiceLeasesTest do
   use ExUnit.Case, async: false
 
-  alias Intercord.Gateway.{LiveFeed, VoiceLeases}
+  alias Intercord.Gateway.{LiveFeed, VoiceLeases, VoiceReview}
 
   @scope {"https://intercord.test", "community"}
   @other {"https://intercord.test", "other"}
@@ -232,8 +232,9 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     {:ok, late} = VoiceLeases.reserve(@scope, "session-d", 1_000)
     assert {:ok, joined} = VoiceLeases.admit(joining, seat(%{channel: "lounge"}), 1_001)
 
-    assert {:ok, reviewed} = VoiceLeases.review(@scope, Process.whereis(VoiceLeases), ["voice"], nil)
-    :ok = VoiceLeases.finish_review(@scope, Enum.map(reviewed, &elem(&1, 0)), nil)
+    :ok = VoiceReview.change(@scope, process: Process.whereis(VoiceLeases), channels: ["voice"])
+    {:ok, reviewed, _} = VoiceLeases.unchecked(VoiceLeases, @scope)
+    :ok = VoiceLeases.finish_review(@scope, Enum.map(reviewed, &elem(&1, 0)), [])
     assert_received {:voice_cancel, %{target: :seats, reason: :authority, seats: seats}}
     assert Enum.sort(seats) == Enum.sort([entry(first), entry(second)])
     assert {:error, :expired} = VoiceLeases.lookup(@scope, first.token, "session-a", 1_002)
@@ -493,7 +494,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     for {scope, token, until} <- [{@other, lease.token, now + 900_000}, {@scope, "unknown", now + 900_000}, {@scope, lease.token, now - 1}],
         do: assert(extend.(scope, token, until, now, lease.stamp) == {:error, :expired})
 
-    {:ok, [_]} = VoiceLeases.review(@scope, Process.whereis(VoiceLeases), nil, nil)
+    :ok = VoiceReview.change(@scope, process: Process.whereis(VoiceLeases))
     assert extend.(@scope, lease.token, now + 900_000, now, lease.stamp) == {:error, :changed}
     {:ok, %{stamp: stamp, expires_at: ^until}} = VoiceLeases.held(@scope, lease.token)
     assert {:ok, _} = extend.(@scope, lease.token, now + 900_000, now, stamp)
@@ -505,5 +506,36 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert :ok = VoiceLeases.follow(@scope, "one", "two", 0)
     assert :ok = VoiceLeases.follow(@scope, "other", "next", 16 * 60_000)
     refute Map.has_key?(:sys.get_state(VoiceLeases).first, {@scope, "two"})
+  end
+
+  # No worker answers here. The first change was saved 4.6 seconds ago.
+  test "neither a later change nor a slow lease process puts off the end of an unchecked seat" do
+    now = System.system_time(:millisecond)
+    lease = admit(@scope, "session", now, %{session_expires: now + 800_000})
+    server = Process.whereis(VoiceLeases)
+    saved = System.monotonic_time(:millisecond) - 4_600
+    # Both wait there before anybody can ask about the seat.
+    :sys.suspend(server)
+
+    changes =
+      for options <- [[at: saved], []] do
+        change = Task.async(fn -> VoiceReview.change(@scope, [process: server] ++ options) end)
+        Process.sleep(50)
+        change
+      end
+
+    :sys.resume(server)
+    assert Task.await_many(changes) == [:ok, :ok]
+    Process.sleep(600)
+    assert VoiceLeases.held(@scope, lease.token) == {:error, :expired}
+  end
+
+  test "several changes at once ask the worker one question at a time" do
+    Process.register(self(), Intercord.Gateway.MemberStore)
+    now = System.system_time(:millisecond)
+    admit(@scope, "session", now, %{session_expires: now + 800_000})
+    for _ <- 1..5, do: :ok = VoiceReview.change(@scope, process: Process.whereis(VoiceLeases))
+    assert_receive {:"$gen_call", _, _}
+    refute_receive {:"$gen_call", _, _}, 200
   end
 end

@@ -32,6 +32,10 @@ defmodule Intercord.Gateway.VoiceLeases do
       {:voice_cancel, %{scope: scope, target: :seats | :community, reason: reason,
                         seats: [%{seat_id: id, expires_at: ms}]}}
 
+  After a change of rights `review/3` marks the seats that it may concern. The worker
+  is asked about them in a process of its own. A seat without an answer ends here when
+  its time is over, whatever became of that process or of whoever made the change.
+
   `:seats` ends the listed seats. `:community` ends every seat in the scope,
   including any the subscriber holds that are not listed. The event is in the
   subscriber's mailbox before the revoking call returns. No grant for a listed
@@ -39,6 +43,8 @@ defmodule Intercord.Gateway.VoiceLeases do
   """
 
   use GenServer
+
+  alias Intercord.Gateway.VoiceReview
 
   @ttl_ms 60_000
   # Longer than a worker request can take. A later answer is refused.
@@ -55,11 +61,18 @@ defmodule Intercord.Gateway.VoiceLeases do
   @replaced_ms 15 * 60_000 - 10_000
   @token_bytes 32
   @seat_bytes 16
+  # Five seconds after a change of rights no seat may be unchecked. This is less, so
+  # that the SFU hears of it in time.
+  @review_ms 4_750
+  # The worker takes so many seats in one question.
+  @review_batch 64
+  # Before the process that asks is started again after a failure.
+  @reviewer_pause 100
 
   def start_link(_opts) do
     GenServer.start_link(
       __MODULE__,
-      %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}, first: %{}},
+      %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}, first: %{}, reviewers: %{}, turn: 0},
       name: __MODULE__
     )
   end
@@ -134,8 +147,23 @@ defmodule Intercord.Gateway.VoiceLeases do
     call({:revoke_unknown, scope, session, now})
   end
 
-  def review(scope, process, channels, transfer), do: call({:review, scope, process, channels, transfer})
-  def finish_review(scope, denied, transfer), do: call({:finish_review, scope, denied, transfer})
+  @doc """
+  A change of rights was saved. `VoiceReview.change/2` describes `change`. Returns
+  `:ok`, or `:repeat` for a transfer that was handled before.
+  """
+  def review(scope, change, timeout \\ 5_000), do: call({:review, scope, change}, __MODULE__, timeout)
+
+  @doc """
+  The next seats to ask the worker about, as `{token, seat}`, and the time by which the
+  first of them ends. Only for the process that asks. It names the lease process that
+  started it, so that none from before a restart can answer for a newer question.
+  """
+  def unchecked(server, scope), do: call({:unchecked, scope}, server)
+
+  @doc "The worker's answer for seats of `unchecked/2`."
+  def finish_review(scope, refused, allowed, server \\ __MODULE__),
+    do: call({:finish_review, scope, refused, allowed}, server)
+
   def worker_down(scope), do: GenServer.cast(__MODULE__, {:worker_down, scope})
   def cancel_authority(scope), do: call({:cancel_authority, scope})
 
@@ -150,8 +178,8 @@ defmodule Intercord.Gateway.VoiceLeases do
   """
   def subscribe(scope), do: call({:subscribe, scope})
 
-  defp call(message) do
-    GenServer.call(__MODULE__, message)
+  defp call(message, server \\ __MODULE__, timeout \\ 5_000) do
+    GenServer.call(server, message, timeout)
   catch
     :exit, _ -> {:error, :unavailable}
   end
@@ -160,32 +188,51 @@ defmodule Intercord.Gateway.VoiceLeases do
   def init(state), do: {:ok, state}
 
   @impl true
-  def handle_call({:review, scope, process, _, _}, _from, state) when process != self() do
+  def handle_call({:review, scope, %{process: process}}, _from, state) when process != self() do
     # The replacement may have admitted a seat before the write committed.
-    {:reply, {:error, :restarted}, end_scope(state, scope)}
+    {:reply, :ok, end_scope(state, scope)}
   end
 
-  def handle_call({:review, scope, _, channels, transfer}, _from, state) do
+  def handle_call({:review, scope, %{transfer: transfer} = change}, _from, state) do
     case transfer do
       {revision, true} when revision <= :erlang.map_get(scope, state.transfers) ->
         {:reply, :repeat, state}
 
       _ ->
         state = drop_reservations(state, &(&1.scope == scope))
-        seats = for {token, %{scope: ^scope} = lease} <- state.leases,
-                    is_nil(channels) or lease.channel in channels,
-                    do: {token, Map.take(lease, [:member, :generation, :channel, :seat])}
-        leases = Enum.reduce(seats, state.leases, fn {token, _}, leases -> put_in(leases[token].stamp, make_ref()) end)
-        {:reply, {:ok, seats}, %{state | leases: leases}}
+        state = end_member(state, scope, change.member)
+        # From here on every seat is checked or ends, so a repetition has nothing to do.
+        state = if transfer, do: put_in(state.transfers[scope], elem(transfer, 0)), else: state
+        {:reply, :ok, mark(state, scope, change.channels, change.at + @review_ms)}
     end
   end
 
-  def handle_call({:finish_review, scope, denied, transfer}, _from, state) do
-    {ended, live} = Map.split(state.leases, denied)
-    if map_size(ended) > 0, do: notify(state, scope, :seats, :authority, ended)
-    state = %{state | leases: live}
-    state = if transfer, do: put_in(state.transfers[scope], elem(transfer, 0)), else: state
-    {:reply, :ok, state}
+  # The oldest question first, so that one without an answer does not hold up the others.
+  def handle_call({:unchecked, scope}, _from, state) do
+    batch =
+      for({token, %{scope: ^scope, check: %{} = check} = lease} <- state.leases, do: {{check.turn, due(check)}, token, lease})
+      |> Enum.sort()
+      |> Enum.take(@review_batch)
+
+    turn = state.turn + 1
+    ask = fn {_, token, %{check: check}}, leases -> put_in(leases[token].check, %{asked: due(check), since: nil, turn: turn}) end
+    seats = for {_, token, lease} <- batch, do: {token, Map.take(lease, [:member, :generation, :channel, :seat])}
+    due = batch |> Enum.map(fn {{_, due}, _, _} -> due end) |> Enum.min(fn -> nil end)
+    {:reply, {:ok, seats, due}, %{state | leases: Enum.reduce(batch, state.leases, ask), turn: turn}}
+  end
+
+  def handle_call({:finish_review, scope, refused, allowed}, _from, state) do
+    # An answer says nothing about a change that was saved after the question.
+    keep = fn token, leases ->
+      case leases do
+        %{^token => %{check: %{since: nil}}} -> put_in(leases[token].check, nil)
+        %{^token => %{check: %{}}} -> put_in(leases[token].check.asked, nil)
+        _ -> leases
+      end
+    end
+
+    state = %{state | leases: Enum.reduce(allowed, state.leases, keep)}
+    {:reply, :ok, end_leases(state, scope, :authority, fn {token, _} -> token in refused end)}
   end
 
   def handle_call({:cancel_authority, scope}, _from, state), do: {:reply, :ok, end_scope(state, scope)}
@@ -255,6 +302,8 @@ defmodule Intercord.Gateway.VoiceLeases do
         seat: seat,
         seat_id: random(@seat_bytes),
         stamp: make_ref(),
+        # Set while a change of rights waits for the worker's answer about this seat.
+        check: nil,
         issued_at: now,
         session_expires: session_expires,
         expires_at: min(entry.started_at + @ttl_ms, session_expires)
@@ -392,10 +441,60 @@ defmodule Intercord.Gateway.VoiceLeases do
     end
   end
 
-  def handle_info({:DOWN, ref, :process, _, _}, state) do
-    {_, state} = pop_in(state, [:subscribers, ref])
+  # The time of some seats is over, unless an answer came.
+  def handle_info({:overdue, scope}, state) do
+    now = monotonic()
+    {:noreply, end_leases(state, scope, :authority, fn {_, %{check: check}} -> check != nil and due(check) <= now end)}
+  end
 
-    {:noreply, state}
+  def handle_info({:reviewer, scope}, state), do: {:noreply, start_reviewer(state, scope)}
+
+  def handle_info({:DOWN, ref, :process, _, reason}, state) do
+    case Enum.find(state.reviewers, fn {_, reviewer} -> reviewer == ref end) do
+      {scope, _} ->
+        state = %{state | reviewers: Map.delete(state.reviewers, scope)}
+        # A change may have come after it had asked for the last time.
+        if reason == :normal do
+          {:noreply, start_reviewer(state, scope)}
+        else
+          Process.send_after(self(), {:reviewer, scope}, @reviewer_pause)
+          {:noreply, state}
+        end
+
+      nil ->
+        {_, state} = pop_in(state, [:subscribers, ref])
+        {:noreply, state}
+    end
+  end
+
+  # `asked` is for the changes that the question on its way covers, and `since` for
+  # later ones. Each is the time by which the first of them needs its answer.
+  defp mark(state, scope, channels, due) do
+    concerned? = fn lease -> lease.scope == scope and (is_nil(channels) or lease.channel in channels) end
+
+    leases =
+      Map.new(state.leases, fn {token, lease} ->
+        check = lease.check || %{asked: nil, since: nil, turn: 0}
+
+        if concerned?.(lease),
+          do: {token, %{lease | stamp: make_ref(), check: %{check | since: min(check.since, due)}}},
+          else: {token, lease}
+      end)
+
+    if leases != state.leases, do: Process.send_after(self(), {:overdue, scope}, max(due - monotonic(), 0))
+    start_reviewer(%{state | leases: leases}, scope)
+  end
+
+  # A number is less than `nil`.
+  defp due(check), do: min(check.asked, check.since)
+
+  defp start_reviewer(state, scope) do
+    if is_map_key(state.reviewers, scope) or not Enum.any?(state.leases, fn {_, lease} -> lease.scope == scope and lease.check != nil end) do
+      state
+    else
+      {_, ref} = spawn_monitor(VoiceReview, :run, [self(), scope])
+      put_in(state.reviewers[scope], ref)
+    end
   end
 
   defp lengthen(state, _, %{stamp: current}, _, _, stamp, _) when stamp != nil and stamp != current,
@@ -448,33 +547,39 @@ defmodule Intercord.Gateway.VoiceLeases do
   defp end_lease(state, token, reason) do
     {lease, state} = pop_in(state, [:leases, token])
     notify(state, lease.scope, :seats, reason, [{token, lease}])
-    state
   end
 
-  defp end_session(state, scope, session) do
-    {ended, leases} =
-      Enum.split_with(state.leases, fn {_, lease} ->
-        lease.scope == scope and lease.session == session
-      end)
-
-    if ended != [], do: notify(state, scope, :seats, :session, ended)
-    %{state | leases: Map.new(leases)}
+  defp end_leases(state, scope, reason, ends?) do
+    {ended, leases} = Enum.split_with(state.leases, fn {_, lease} = entry -> lease.scope == scope and ends?.(entry) end)
+    state = %{state | leases: Map.new(leases)}
+    if ended == [], do: state, else: notify(state, scope, :seats, reason, ended)
   end
+
+  defp end_session(state, scope, session),
+    do: end_leases(state, scope, :session, fn {_, lease} -> lease.session == session end)
+
+  # Somebody who was let in again since has a later generation.
+  defp end_member(state, _, nil), do: state
+
+  defp end_member(state, scope, {member, generation}),
+    do: end_leases(state, scope, :authority, fn {_, lease} -> lease.member == member and (generation == :infinity or lease.generation <= generation) end)
 
   defp end_scope(state, scope) do
     state = drop_reservations(state, &(&1.scope == scope))
     {ended, leases} = Enum.split_with(state.leases, fn {_, lease} -> lease.scope == scope end)
-    notify(state, scope, :community, :authority, ended)
-    %{state | leases: Map.new(leases)}
+    notify(%{state | leases: Map.new(leases)}, scope, :community, :authority, ended)
   end
 
   defp notify(state, scope, target, reason, ended) do
     event = %{scope: scope, target: target, reason: reason, seats: seats(ended)}
     for {_, {^scope, pid}} <- state.subscribers, do: send(pid, {:voice_cancel, event})
+    state
   end
 
   defp seats(leases),
     do: Enum.map(leases, fn {_, lease} -> Map.take(lease, [:seat_id, :expires_at]) end)
+
+  defp monotonic, do: System.monotonic_time(:millisecond)
 
   defp random(bytes), do: Base.url_encode64(:crypto.strong_rand_bytes(bytes), padding: false)
 end

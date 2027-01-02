@@ -1,83 +1,60 @@
 defmodule Intercord.Gateway.VoiceReview do
   @moduledoc """
-  Rechecks live seats after a committed authority change.
+  What a saved change of rights means for live seats.
 
-  The worker answers for up to 64 seats at a time. Refused seats end
-  after each answer. Seats without an answer are asked about again until five seconds are
-  over, and end then. So a busy host does not cost everybody their call.
+  `VoiceLeases` marks every seat that has to be checked again and ends it itself if no
+  answer comes in time. So nothing here can leave a seat open, and whoever made the
+  change does not wait. `run/2` is the process that asks the worker about them.
   """
 
   alias Intercord.Gateway.{MemberStore, VoiceLeases}
 
-  @budget 5_000
-  # Left at the end for the lease process.
-  @reserve 250
   @answer 750
   # Some failures come back at once. The worker needs time before the next try.
   @pause 100
+  # How long the answer to a change waits for the lease process.
+  @wait 2_000
 
-  def run(scope, channels, transfer) do
-    deadline = now() + @budget - @reserve
+  @doc """
+  Call in the process that made the change, as soon as it is saved. Options:
 
-    case VoiceLeases.review(scope, MemberStore.lease_process(), channels, transfer) do
-      :repeat ->
-        :repeat
+  - `channels`: only the seats in these
+  - `transfer`: `{revision, repeated?}` of a new owner
+  - `member`: `{member, generation}`. This member lost every right, so a seat of up to
+    this generation ends now. `:infinity` is any generation, and `0` is none of them
 
-      {:ok, seats} ->
-        unchecked = seats |> Enum.chunk_every(64) |> review(scope, deadline)
-        transfer = if unchecked == [], do: transfer
+  Returns `:repeat` for a transfer that was handled before, otherwise `:ok`.
+  """
+  def change(scope, options \\ []) do
+    change =
+      Map.merge(
+        %{process: MemberStore.lease_process(), at: now(), channels: nil, transfer: nil, member: nil},
+        Map.new(options)
+      )
 
-        with :ok <- VoiceLeases.finish_review(scope, unchecked, transfer) do
-          if unchecked == [], do: :ok, else: {:error, :unavailable}
-        end
-
-      {:error, :restarted} ->
-        {:error, :unavailable}
-
-      _ ->
-        VoiceLeases.cancel_authority(scope)
-        {:error, :unavailable}
-    end
+    # After an error it is still in the mailbox there, or that process and all its
+    # seats are gone.
+    with {:error, _} <- VoiceLeases.review(scope, change, @wait), do: :ok
   end
 
-  # One round over the batches. Returns the seats that must end without an answer.
-  defp review(batches, scope, deadline) do
-    {left, unchecked} =
-      Enum.reduce(batches, {[], []}, fn batch, {left, unchecked} ->
-        case ask(batch, deadline) do
-          # At once, because the next batch can take a while.
-          {:ok, refused} -> {if(left == [], do: finish(scope, refused), else: refused ++ left), unchecked}
-          :error -> {left, [batch | unchecked]}
-        end
-      end)
-
-    cond do
-      left == [] and unchecked == [] ->
-        []
-
-      left == [] and now() + @pause < deadline ->
-        Process.sleep(@pause)
-        review(Enum.reverse(unchecked), scope, deadline)
-
-      true ->
-        left ++ for({token, _} <- Enum.concat(unchecked), do: token)
-    end
+  @doc "Ask about the marked seats of a scope until none is left."
+  def run(leases, scope) do
+    with {:ok, [_ | _] = batch, due} <- VoiceLeases.unchecked(leases, scope),
+         :ok <- answer(leases, scope, batch, due),
+         do: run(leases, scope)
   end
 
-  # Returns the seats of which the lease process has not said that they ended.
-  defp finish(_, []), do: []
-  defp finish(scope, refused), do: if(VoiceLeases.finish_review(scope, refused, nil) == :ok, do: [], else: refused)
-
-  defp ask(batch, deadline) do
+  defp answer(leases, scope, batch, due) do
     request = Enum.map(batch, &elem(&1, 1))
-    until = min(deadline, now() + @answer)
 
     with {:ok, %{"allowed" => allowed} = reply} when map_size(reply) == 1 and is_list(allowed) <-
-           MemberStore.request(%{op: "voice_review", seats: request}, until),
+           MemberStore.request(%{op: "voice_review", seats: request}, min(due, now() + @answer)),
          true <- length(allowed) == length(batch) and Enum.all?(allowed, &is_boolean/1) do
-      {:ok, for({{token, _}, false} <- Enum.zip(batch, allowed), do: token)}
+      {kept, refused} = batch |> Enum.zip(allowed) |> Enum.split_with(&elem(&1, 1))
+      tokens = &for({{token, _}, _} <- &1, do: token)
+      VoiceLeases.finish_review(scope, tokens.(refused), tokens.(kept), leases)
     else
-      _ -> :error
+      _ -> Process.sleep(@pause)
     end
   end
 
