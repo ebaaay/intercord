@@ -118,7 +118,7 @@ The second is no proof if the SFU process itself hung. Its 10 seconds start when
 
 ### Cameras and screens
 
-No host offers these yet: no gateway opens such a seat. They use the same requests and events, and the grant alone says what the seat is. An SFU from before them refuses their grants as `grant` and keeps the connection, so a newer gateway can find out without harm.
+They use the same requests and events, and the grant alone says what the seat is. An SFU from before them refuses their grants as `grant` and keeps the connection, so a newer gateway can find out without harm.
 
 A picture has one sender and any number of viewers, each with a seat and a connection of their own:
 

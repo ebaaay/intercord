@@ -100,6 +100,81 @@
     font-weight: 600;
 }
 
+.ic-voice-live {
+    flex-shrink: 0;
+    padding: 0 6px;
+    border-radius: 8px;
+    background: var(--status-danger, #da373c);
+    color: var(--white, #fff);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    text-transform: uppercase;
+}
+
+.ic-video-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+    gap: 8px;
+    width: min(100%, 1280px);
+}
+
+.ic-video-tile {
+    position: relative;
+    display: grid;
+    min-height: 120px;
+    margin: 0;
+    overflow: hidden;
+    border-radius: var(--radius-sm, 8px);
+    background: #000;
+    color: #fff;
+}
+
+.ic-video-tile video {
+    width: 100%;
+    max-height: 60vh;
+    aspect-ratio: 16 / 9;
+    object-fit: contain;
+}
+
+.ic-video-tile:fullscreen video {
+    height: 100%;
+    max-height: none;
+}
+
+.ic-video-tile .ic-video-mirrored {
+    transform: scaleX(-1);
+}
+
+.ic-video-tile figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    align-self: end;
+    gap: 8px;
+    min-width: 0;
+    padding: 8px;
+    background: rgb(0 0 0 / 60%);
+    text-align: start;
+}
+
+.ic-video-actions {
+    display: flex;
+    gap: 8px;
+    margin-inline-start: auto;
+}
+
+/* The tile is black in every theme, and the colors of Discord's light one would vanish on it. */
+.ic-video-tile .ic-video-actions button:not(.vc-btn-primary) {
+    border-color: transparent;
+    background: rgb(255 255 255 / 20%);
+    color: #fff;
+}
+
+.ic-video-tile .ic-video-actions button:not(.vc-btn-primary):hover {
+    background: rgb(255 255 255 / 30%);
+}
+
 .ic-voice-panel button:focus-visible {
     outline: 2px solid var(--__adaptive-focus-ring-color, var(--border-focus));
     outline-offset: 2px;

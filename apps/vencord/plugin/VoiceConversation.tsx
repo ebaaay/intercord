@@ -8,6 +8,7 @@ import { Header, MembersIcon, chat } from "./discordParts";
 import { PictureControls } from "./PictureControls";
 import { hostSees } from "./pictureScreen";
 import type { Room } from "./room";
+import { VideoGrid } from "./VideoGrid";
 import { canCall, canShare, useCallIn } from "./voiceJoin";
 import { VoiceControls } from "./VoicePanel";
 import { VoicePeople } from "./VoicePeople";
@@ -61,6 +62,7 @@ export function VoiceConversation({ room, accountId, join, expanded, toggle, res
                 {!refused && <p>{hostHears}{!channel.canSpeak && " You can only listen here."}
                     {!running && server.voiceChatV2 && channel.canStream && canShare() && " " + hostSees}</p>}
                 {running ? <>
+                    <VideoGrid call={call} members={server.members} />
                     <VoicePeople call={call} members={server.members} name={channel.name} />
                     <PictureControls call={call} view />
                     <VoiceControls muted={call.muted} deafened={call.deafened} listening={call.seat === "listen"} />

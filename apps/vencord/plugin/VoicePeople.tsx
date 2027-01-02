@@ -7,6 +7,7 @@ import type { VoiceCallState } from "./voiceCall";
 
 const MicrophoneSlashIcon = findExportedComponentLazy("MicrophoneSlashIcon");
 const HeadphonesSlashIcon = findExportedComponentLazy("HeadphonesSlashIcon");
+const VideoIcon = findExportedComponentLazy("VideoIcon");
 
 const ROW = 32, GAP = 4;
 /** What the list below a channel takes, for Discord's virtual list. */
@@ -20,13 +21,15 @@ export function VoicePeople({ call, members, name }: { call: VoiceCallState; mem
         .sort((a, b) => (a.person?.name ?? "").localeCompare(b.person?.name ?? "") || a.member.localeCompare(b.member));
     if (!people.length) return null;
     return <ul className="ic-voice-people" aria-label={"In " + name}>
-        {people.map(({ member, person, muted, deafened }) => {
+        {people.map(({ member, person, muted, deafened, camera, screen }) => {
             const silent = muted || deafened;
             const speaking = !silent && call.speaking.has(member);
             return <li key={member} className={classes(speaking && "ic-voice-speaking")}>
                 <span className="ic-voice-avatar">{person && <MemberAvatar member={person} size={24} />}</span>
                 <bdi className="ic-ellipsis">{person?.name ?? "Someone"}</bdi>
-                <span className="ic-announcements">{speaking && ", speaking"}{silent && ", muted"}{deafened && ", deafened"}</span>
+                <span className="ic-announcements">{speaking && ", speaking"}{silent && ", muted"}{deafened && ", deafened"}{camera && ", camera on"}{screen && ", sharing their screen"}</span>
+                {screen && <span className="ic-voice-live" aria-hidden>Live</span>}
+                {camera && <VideoIcon size="xs" color="currentColor" aria-hidden />}
                 {silent && <MicrophoneSlashIcon size="xs" color="currentColor" aria-hidden />}
                 {deafened && <HeadphonesSlashIcon size="xs" color="currentColor" aria-hidden />}
             </li>;
