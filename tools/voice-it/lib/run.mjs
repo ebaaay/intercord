@@ -836,6 +836,72 @@ const clientChecks = {
         return `a went on sending, last packet at b ${Math.round(b.lastPacketAt - answered)} ms and at a ${Math.round(a.lastPacketAt - answered)} ms after the answer`;
     },
 
+    async the_screens_join_show_the_room_and_leave() {
+        await Promise.all([controls.leave("a"), controls.leave("b")]);
+        const screen = (name, call, ...values) => browsers[name].run(`return window.voiceScreens.${call}(${values.map(value => JSON.stringify(value)).join()})`);
+        await until("the button to join", 2000, async () => (await screen("a", "text", "view")).includes("The host of this community can hear the call."));
+        if (await live("a") !== 0) fail("the microphone is open before the click");
+        for (const name of ["a", "b"]) await screen(name, "know", ["a", "b"].map(other => ({ id: signaling.window(other).member.id, name: `Member ${other}` })));
+        await joinBoth();
+        await bothTones();
+        await until("a seeing both, with a ring", 3000, async () => {
+            const people = await screen("a", "people");
+            return people.length === 2 && people[1].text.startsWith("Member b") && people[1].ring;
+        });
+        if (!(await screen("a", "text", "panel")).startsWith("Voice Connectedvoice-it / voice-it")) fail(`the panel says ${await screen("a", "text", "panel")}`);
+        await screen("b", "press", "panel", "Deafen");
+        await waitForSilence("a");
+        await until("a seeing b muted and deafened", 2000, async () => (await screen("a", "people"))[1].text === "Member b, muted, deafened");
+        await screen("b", "press", "view", "Unmute");
+        await bothTones();
+        await screen("a", "press", "panel", "Disconnect");
+        const closed = await until("the microphone closing", 500, async () => await live("a") === 0, 10);
+        await waitForSilence("b");
+        await until("b alone", 1000, async () => (await screen("b", "people")).length === 1);
+        if (await screen("a", "text", "panel") !== "") fail("the panel stays after leaving");
+        // Discord's own call comes first.
+        await screen("a", "discordCall", "1");
+        await screen("a", "press", "view", "Join Voice");
+        await sleep(500);
+        if (await live("a") !== 0 || (await state("a")).phase !== "idle") fail("a joined beside a call in Discord");
+        await screen("a", "discordCall", null);
+        await join("a");
+        await screen("a", "discordCall", "1");
+        await until("the microphone closing for Discord", 500, async () => await live("a") === 0, 10);
+        if (!(await screen("a", "text", "panel")).includes("you joined one in Discord")) fail("the panel does not say why");
+        await screen("a", "discordCall", null);
+        return `joined, saw the room, deafened and left with the buttons, microphone closed after ${closed} ms, and gave way to a call in Discord`;
+    },
+
+    async a_call_goes_on_while_another_view_is_open() {
+        const window = signaling.window("a");
+        await joinBoth();
+        await bothTones();
+        const before = await transport("a");
+        await browsers.a.run("window.voiceScreens.show(false)");
+        await window.act("hide");
+        await sleep(3000);
+        await bothTones();
+        // Also a lost socket comes back, with the sign-in that no view has now.
+        const count = window.sockets.length;
+        window.line.cut();
+        await until("a second socket with the same seat", 5000, () => window.sockets.length > count && window.sockets.at(-1).resumed === true);
+        await bothTones();
+        if ((await transport("a")).peers !== before.peers || await live("a") !== 1) fail("it is not the same call any more");
+        if (!(await browsers.a.run("return window.voiceScreens.text('panel')")).startsWith("Voice Connected")) fail("the panel is gone");
+        await window.signIn();
+        await browsers.a.run("window.voiceScreens.show(true)");
+        await bothTones();
+        if (window.sockets.length !== count + 1) fail("coming back opened another socket");
+        void window.act("signOut");
+        const closed = await until("the microphone closing after signing out", 500, async () => await live("a") === 0, 10);
+        await waitForSilence("b");
+        await sleep(2000);
+        if ((await state("a")).phase !== "idle") fail("a came back by itself");
+        await window.signIn();
+        return `both tones without a view, same connection after a cut line and after coming back, microphone closed ${closed} ms after signing out`;
+    },
+
     async every_way_out_closes_the_microphone_and_the_seat() {
         const window = signaling.window("a");
         const ends = {

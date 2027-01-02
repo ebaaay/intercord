@@ -1,6 +1,7 @@
 /* global window, RTCPeerConnection */
 // The plugin's call of the window, with its main process behind the harness. See signaling.mjs.
 import { moduleUrl } from "./page.mjs";
+import { installScreens, screenModules } from "./screens.mjs";
 
 export const stub = false;
 
@@ -34,8 +35,11 @@ async function installClient({ call, audio, decoder }) {
         random: () => Math.random()
     });
     window.voiceClient = {
-        join: channelId => new Promise((resolve, reject) => {
-            void voice.join({ visit: "", accountId: "", address: "", channelId }, "publish");
+        openScreens: (sources, install, channel) => install(sources, voice, { channel: { id: channel, name: channel, type: "voice", canConnect: true, canSpeak: true }, members: [] }),
+        // Through the button of the channel's view, as a member does it.
+        join: () => new Promise((resolve, reject) => {
+            if (voice.snapshot().phase !== "idle") window.voiceScreens.press("panel", "Disconnect");
+            window.voiceScreens.press("view", "Join Voice");
             const stop = voice.subscribe(() => {
                 const { phase, ended, error } = voice.snapshot();
                 if (phase === "connected") resolve();
@@ -46,7 +50,7 @@ async function installClient({ call, audio, decoder }) {
         }),
         async setMuted(muted) { voice.setMuted(muted); },
         async setDeafened(deafened) { voice.setDeafened(deafened); },
-        async leave() { voice.leave(); },
+        async leave() { if (voice.snapshot().phase !== "idle") window.voiceScreens.press("panel", "Disconnect"); },
         state() {
             const { participants, speaking, place, ...state } = voice.snapshot();
             return { ...state, inCall: Boolean(place), participants: [...participants.values()], speaking: [...speaking] };
@@ -62,5 +66,6 @@ export default async () => {
         "./voiceAudio.ts": audio, "./voiceSignal.ts": decoder, "./voiceEngineTimers.ts": timers
     });
     const call = await moduleUrl("apps/vencord/plugin/voiceCall.ts", { "./voiceEngine.ts": engine });
-    return `await (${installClient})(${JSON.stringify({ call, audio, decoder })});`;
+    return `await (${installClient})(${JSON.stringify({ call, audio, decoder })});
+        window.voiceClient.openScreens(${JSON.stringify(await screenModules())}, ${installScreens}, "voice-it");`;
 };

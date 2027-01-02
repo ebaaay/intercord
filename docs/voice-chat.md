@@ -197,6 +197,8 @@ The gateway uses the reason in this table, not the one in the lease event. A lea
 
 The desktop client has one call for each window. Its main process (`voiceBridge.ts`, `voiceTransport.ts`) opens the socket and decodes the messages in both directions. It sends on only what belongs to the room and seat that the member chose, and refuses every candidate that is not a relay's or that names the member's own address, also in an offer. It does not read the rest of a description, because Chromium puts no other address there when it gathers only relay candidates. The page gets the signaling of its own call, because Chromium needs the descriptions and the TURN credentials, and never the bearer. The call belongs to the member's sign-in, as in Discord: it goes on while the member looks at another community or a Discord server. It ends when the member starts another call, signs out, leaves, removes the community, changes the Discord account, reloads or closes Discord.
 
+**On screen.** A click on a voice channel joins it. A panel above Discord's account section shows the channel, the state, mute, deafen and disconnect, whatever server is open, and says that the host can hear the call. Joining a call in Discord ends this one, and a running call in Discord blocks joining. The people stand below the channel of the member's own call only, because the host names nobody to a member who is not in the room.
+
 There is no separate `error` message. If the gateway cannot decide a renewal because the worker is unreachable, it sends nothing. The client may ask again until the lease expires.
 
 No message has a field for the bearer, the lease token, the room grant, the session binding or the seat ID. The client never receives a lease or a grant. The gateway keeps the lease and passes the grant to the SFU itself.
@@ -263,7 +265,7 @@ Desktop Chrome 159 made offers of 16.5 KB with one bundled transport and 18.6 KB
 
 The decoders do not read the SDP. The SFU must still check that it has only these audio sections.
 
-Voice channels are now accepted by the durable role aggregate and projected with separate `canConnect` and `canSpeak` capabilities. The client presents that admission state and keeps the room read-only until the authenticated gateway and SFU transport are available.
+Voice channels are now accepted by the durable role aggregate and projected with separate `canConnect` and `canSpeak` capabilities. The client offers to join only where both the host's capability and `canConnect` allow it.
 
 Both admission and renewal send the worker one `voice_admit` command. It checks the exact active membership generation, timeout, channel kind, visibility and permission bits in one transaction and answers with that generation. The gateway never combines two worker replies. Each lease is bound to the sign-in, through all its bearers, and to the community, member generation, channel and requested seat. It expires after one minute, or with the member session if that is sooner. A renewal that finds another member or generation ends the lease.
 
