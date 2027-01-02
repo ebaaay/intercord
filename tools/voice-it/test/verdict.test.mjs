@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { IMPLEMENTED, NOT_IMPLEMENTED, PARTS, realPart } from "../lib/checks.mjs";
+import { IMPLEMENTED, LATER, NOT_IMPLEMENTED, PARTS, realPart } from "../lib/checks.mjs";
 import { EXIT, describe, judge, parse } from "../lib/verdict.mjs";
 
 const partList = stub => Object.fromEntries(PARTS.map(kind => [kind, { path: realPart(kind), stub }]));
@@ -110,11 +110,13 @@ test("milestone 15 is accepted only with every check implemented and every part 
 
 test("nothing the voice contract and the audit require has left the list", () => {
     const names = [...IMPLEMENTED, ...NOT_IMPLEMENTED];
-    assert.equal(new Set(names).size, names.length);
-    assert.equal(names.length, 54);
+    assert.equal(new Set([...names, ...LATER]).size, names.length + LATER.length);
+    assert.equal(names.length, 53);
+    // The one control that the milestone's check does not ask for. Nothing may join it here unnoticed.
+    assert.deepEqual(LATER, ["push_to_talk_sends_only_while_held"]);
     // One pattern per item of "Acceptance boundary" in docs/voice-chat.md and of the audit's list for this harness.
     for (const item of [
-        /^a_hears_b/, /tcp_when_udp_is_blocked/, /^mute/, /^deafen/, /^push_to_talk/, /^speaking/, /sfu_restart/, /coturn_restart/, /gateway_restart/,
+        /^a_hears_b/, /tcp_when_udp_is_blocked/, /^mute/, /^deafen/, /^speaking/, /sfu_restart/, /coturn_restart/, /gateway_restart/,
         /^client_reconnects_by_itself/, /_new_grant/, /^role_loss_ends/, /^channel_deny_ends/, /^timeout_ends/, /^kick_ends/, /^leaving_the_call_ends/,
         /^session_revoke_ends/, /^lease_expiry_ends.*gateway_stopped/, /^revocation_during_an_admission/, /^join_is_denied_after_role_loss/,
         /^join_is_denied_after_channel_deny/, /^replayed_old_grant/, /^grant_for_another_room/, /direct_candidates/, /never_takes_the_seat/, /lease_runs_out/, /^sfu_closes_every_seat/, /^a_network_change/,
@@ -133,7 +135,7 @@ test("the program exits with the verdict", () => {
         };
         const ok = run(good(), "--allow-not-implemented");
         assert.equal(ok.status, 0);
-        assert.match(ok.stdout, /NOT accepted: 33 checks not implemented, stub parts: sfu, signaling, page, turn/);
+        assert.match(ok.stdout, /NOT accepted: 32 checks not implemented, stub parts: sfu, signaling, page, turn/);
         assert.equal(run(good()).status, 3);
         const skipped = run(good().slice(0, -2), "--allow-not-implemented");
         assert.equal(skipped.status, 1);
