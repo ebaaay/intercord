@@ -230,7 +230,8 @@ export async function run({operators: [host], openSecond, ...owner}) {
     await alice.hears([], "Whoever loses the right must not be heard any more", 8000);
     await bob.microphone(0, "The microphone must be closed after the right is lost");
     await bob.hears([alice], "They must go on listening");
-    assert.equal(await bob.button("Speak on Stage").count(), 0);
+    // The app reads its rights again after a notice from the host.
+    await bob.button("Speak on Stage").waitFor({state: "hidden", timeout: 30_000});
 
     stage = "the end of the invitation";
     await charlie.button("Accept").waitFor({state: "hidden", timeout: 65_000});
