@@ -80,6 +80,9 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
             return () => { listeners.delete(listener); };
         },
         snapshot: () => state,
+        /** The main process knows the running call by it. */
+        callKey: () => starting ? undefined : key,
+        relayUrl: engine.relayUrl,
         /** Opens the microphone, so it does nothing without a click. */
         async join(next: VoicePlace, seat: VoiceSeat) {
             if (!clicked()) return;

@@ -27,6 +27,8 @@ export interface VoiceDevices {
     /** Milliseconds from a clock that never jumps. */
     now(): number;
     random(): number;
+    /** Which of the relay's addresses to use, if not all. */
+    turn?(turn: VoiceTurn): VoiceTurn;
     /** For one camera or screen instead of a call. It has no microphone and no room. */
     picture?: {
         source: PictureSource;

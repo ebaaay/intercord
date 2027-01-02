@@ -22,6 +22,8 @@ const RETURN_MS = 5 * 60_000;
 const MAX_RETRY_MS = 10_000;
 /** How late the last try may start on a busy computer. */
 const LATE_MS = 5000;
+/** The longest that a seat lasts without another `ready`. */
+const SEAT_MS = 60_000;
 const MAX_CANDIDATES = 32;
 // Let UDP allocation retry before an early TCP pair can stop Chromium's gathering.
 const UDP_RELAY_GRACE_MS = 2000;
@@ -118,8 +120,8 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     // The first clock may stand still while the computer sleeps.
     const lostFor = (at: ReturnType<typeof clocks>) => Math.max(devices.now() - at.monotonic, Date.now() - at.wall);
 
-    /** A seat ends within a minute of its last `ready`, so this one was lost long ago. */
-    const slept = ({ seenAt }: Call) => !!seenAt && lostFor(seenAt) > returnMs;
+    /** A seat ends within a minute of its last `ready`, so this one was lost long ago. A camera must not wait for that any longer. */
+    const slept = ({ seenAt }: Call) => !!seenAt && lostFor(seenAt) > (picture ? SEAT_MS : RETURN_MS);
 
     function retryDelay(reason: VoiceEnd): number | undefined {
         if (reason === "authority" && !authorityRetried) {
@@ -320,7 +322,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         link.ready = true;
         current.seenAt = clocks();
         if (first) link.readyAt = devices.now();
-        current.turn = turn;
+        current.turn = devices.turn?.(turn) ?? turn;
         current.resumeToken = resumeToken;
         // Counted from now on this side, so a wrong clock does not matter.
         after(current, "lease", expires, () => finish("expired"));
@@ -516,8 +518,17 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         notify();
     }
 
+    /** The relay's address that carries the audio now. */
+    async function relayUrl(): Promise<string | undefined> {
+        const stats = await call?.peer?.getStats();
+        const find = (id: unknown) => typeof id === "string" ? stats?.get(id) : undefined;
+        const transport = [...stats?.values() ?? []].find(({ type }) => type === "transport");
+        return find(find(transport?.selectedCandidatePairId)?.localCandidateId)?.url;
+    }
+
     return {
         snapshot,
+        relayUrl,
         /** Only for a click by the member. Takes the seat from another device. */
         join(channelId: string, seat: VoiceSeat | PictureSeat, version: VoiceVersion = 1) {
             if (place) leave();
