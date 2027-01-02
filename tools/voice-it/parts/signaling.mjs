@@ -132,7 +132,7 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
                 voiceNext: key => of(key)?.next() ?? { frames: [], closed: true, over: true },
                 voiceSend: (key, text) => of(key)?.send(text),
                 voiceDisconnect: key => of(key)?.disconnect(),
-                voiceStop: key => of(key)?.stop()
+                voiceStop: key => membership.stopCall(sender, key)
             },
             async signIn() {
                 window.visit = randomUUID();

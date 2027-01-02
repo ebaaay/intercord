@@ -180,11 +180,12 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         readLifetime = undefined;
     }
 
-    // The main process ends it too, but only after the microphone here has closed.
-    const endCall = () => voice?.leaveIf(call => call.visit === visit);
+    // For a sign-in that is over. Another view alone ends no call. The main process
+    // ends it too, but only after the microphone here has closed.
+    const endCall = () => voice?.leaveIf(call => call.accountId === accountId && call.address === address);
 
     function show(next: View) {
-        if (next.state !== "active") endCall();
+        if (current?.state === "active" && next.state !== "active") endCall();
         clearTimeout(timer);
         current = next;
         display(next);
@@ -201,7 +202,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         clearTimeout(timer);
         if (retired) return;
         retired = true;
-        endCall();
+        if (screen?.state === "active" && !leaving) endCall();
         if (flush && screen?.state === "active") {
             const hidden = bridge.hide(visit, true);
             flushing = { screen, hidden };
@@ -605,6 +606,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     const loading = prompt("Checking community", address, undefined, true);
     bridge.observe(visit, accountId, address).catch(() => undefined).then(host => {
         if (current !== loading) return;
+        // A call that still runs needs the kept sign-in. A host that did not answer says nothing about it.
+        if (host && host.state !== "active" && host.state !== "failed") endCall();
         // After consent is offered, a retry must never silently downgrade this
         // selection to anonymous access or the guest composer.
         if (host?.state === "unsupported" && !required.current) return show({ state: "public" });

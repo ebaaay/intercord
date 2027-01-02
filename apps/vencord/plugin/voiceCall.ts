@@ -7,7 +7,7 @@ import type { VoiceDevices, VoiceSnapshot, VoiceWire, VoiceWireHandlers } from "
 import type { VoiceSeat } from "./voiceSignal";
 
 export interface VoicePlace {
-    /** The open view that starts the call, which ends with it. */
+    /** The open view that starts the call. The call outlives it and ends with its sign-in. */
     visit: string;
     accountId: string;
     address: string;
