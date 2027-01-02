@@ -43,6 +43,8 @@ impl PublicCommand for Ping {
         reply["onboarding"] = json!(1);
         // `after`, `bots` and `discord_post`, and the commands of bots.rs.
         reply["bots"] = json!(1);
+        // The field of that name in `discord_post`.
+        reply["allowedMentions"] = json!(1);
         // Not before `--upgrade` has added the older messages.
         if host.offers_search() {
             reply["messageSearch"] = json!(1);

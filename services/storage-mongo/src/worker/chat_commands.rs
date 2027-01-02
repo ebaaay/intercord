@@ -5,7 +5,7 @@ use super::{
     chat::{self, MessageId},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
-    mentions::Writer,
+    mentions::{Allowed, Writer},
     message_stickers, polls,
     schema::{collection, indexed, Index, Kind},
     valid_id,
@@ -38,6 +38,9 @@ pub(super) struct Post {
     /// expect the text they sent, without new fields.
     #[serde(default)]
     pub current: bool,
+    /// Only a post by Discord's IDs has it. No field of this command sets it.
+    #[serde(skip)]
+    pub allowed_mentions: Option<Allowed>,
 }
 
 request!(
@@ -296,7 +299,8 @@ impl Post {
                 stickers: &self.stickers,
                 reply_to: self.reply_to,
                 mention_author: self.mention_author,
-                writer: Writer::new(ctx, granted, &self.channel)?,
+                writer: Writer::new(ctx, granted, &self.channel)?
+                    .only(self.allowed_mentions.as_ref()),
                 poll,
                 current: self.current,
                 max_files: ctx.attachment_limits.max_files_per_message,

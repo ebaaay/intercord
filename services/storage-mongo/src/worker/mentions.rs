@@ -28,13 +28,15 @@ use intercord_storage::{
     roles::{self, Config},
 };
 use mongodb::bson::{doc, Bson};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const MENTIONS: &str = "message_mentions";
 pub(super) const STEP: &str = "message-mentions";
 pub(super) const EVERYONE: &str = "everyone";
 pub(super) const ROLE: &str = "role:";
+/// IDs in each list of `allowed_mentions`, as in Discord.
+const MAX_ALLOWED: usize = 100;
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[],
@@ -145,12 +147,73 @@ pub(super) fn may_mention_all(
         && roles::can_post(config, member, owner, channel).map_err(|_| corrupt())?)
 }
 
+/// Whom a text may mention at most, in the form of Discord's `allowed_mentions`.
+/// It gives nobody a right. Without it a text mentions all whom it names.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Allowed {
+    /// All of a kind. Missing is the same as none.
+    parse: Option<BTreeSet<AllOf>>,
+    /// These alone, by the IDs that a text has. Whoever is not in the text is
+    /// not mentioned either.
+    users: Option<BTreeSet<String>>,
+    roles: Option<BTreeSet<String>>,
+    /// Whether a reply mentions the author whom it answers.
+    replied_user: Option<bool>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+enum AllOf {
+    Users,
+    Roles,
+    Everyone,
+}
+
+impl Allowed {
+    /// As in Discord, a list cannot stand beside all of its kind, unless it is empty.
+    pub(super) fn is_valid(&self) -> bool {
+        [(AllOf::Users, &self.users), (AllOf::Roles, &self.roles)]
+            .iter()
+            .all(|(kind, ids)| {
+                ids.as_ref().is_none_or(|ids| {
+                    ids.len() <= MAX_ALLOWED
+                        && ids.iter().all(|id| valid_discord_id(id))
+                        && (ids.is_empty() || !self.all_of(kind))
+                })
+            })
+    }
+
+    pub(super) fn answered(&self) -> bool {
+        self.replied_user == Some(true)
+    }
+
+    fn all_of(&self, kind: &AllOf) -> bool {
+        self.parse.as_ref().is_some_and(|all| all.contains(kind))
+    }
+
+    /// Leave out of a text's names whom it may not mention.
+    fn limit(&self, named: &mut Named<'_>) {
+        named.everyone &= self.all_of(&AllOf::Everyone);
+        for (kind, names, ids) in [
+            (AllOf::Users, &mut named.members, &self.users),
+            (AllOf::Roles, &mut named.roles, &self.roles),
+        ] {
+            if !self.all_of(&kind) {
+                names.retain(|name| ids.as_ref().is_some_and(|ids| ids.contains(*name)));
+            }
+        }
+    }
+}
+
 /// What decides whom a writer mentions.
 #[derive(Clone, Copy)]
 pub(super) struct Writer<'a> {
     config: &'a Config,
     /// Whether they may mention roles and everyone in this channel.
     all: bool,
+    /// What they asked for with this text.
+    allowed: Option<&'a Allowed>,
 }
 
 impl<'a> Writer<'a> {
@@ -162,7 +225,15 @@ impl<'a> Writer<'a> {
         let config = &granted.config;
         let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
         let all = may_mention_all(config, actor, &granted.owner, channel)?;
-        Ok(Self { config, all })
+        Ok(Self {
+            config,
+            all,
+            allowed: None,
+        })
+    }
+
+    pub(super) fn only(self, allowed: Option<&'a Allowed>) -> Self {
+        Self { allowed, ..self }
     }
 }
 
@@ -420,7 +491,10 @@ impl Store<'_> {
         content: &str,
         writer: Writer<'_>,
     ) -> MongoResult<BTreeSet<String>> {
-        let named = Named::new(&[content]);
+        let mut named = Named::new(&[content]);
+        if let Some(allowed) = writer.allowed {
+            allowed.limit(&mut named);
+        }
         let ids = named.members.iter().filter(|id| valid_discord_id(id));
         let ids: Vec<_> = ids.copied().collect();
         let mut found = BTreeSet::new();
@@ -454,7 +528,12 @@ impl Store<'_> {
         all: bool,
     ) -> MongoResult<Vec<BTreeSet<String>>> {
         let (mut alone, mut groups) = (Vec::new(), Vec::new());
-        for target in self.resolve(session, content, Writer { config, all })? {
+        let writer = Writer {
+            config,
+            all,
+            allowed: None,
+        };
+        for target in self.resolve(session, content, writer)? {
             if let Some(role) = target.strip_prefix(ROLE) {
                 let holders = config.assignments.iter();
                 let holders = holders.filter(|held| held.role_ids.iter().any(|id| id == role));

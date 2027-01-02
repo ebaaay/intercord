@@ -185,6 +185,7 @@ impl MemberCommand for PollCreate {
             reply_to: None,
             mention_author: false,
             current: true,
+            allowed_mentions: None,
         };
         Ok((self.session, (post, asked)))
     }

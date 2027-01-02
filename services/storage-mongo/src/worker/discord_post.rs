@@ -5,6 +5,7 @@ use super::{
     corrupt,
     discord_history::{Asked, DiscordChannel, Place},
     dispatch::{member, Context, Feature, MemberCommand},
+    mentions::Allowed,
     wire::{optional_non_null, request, Digest},
     wire_ids::MessageIds,
     ClientSession, Failure, MongoResult, Reply, Store,
@@ -37,11 +38,17 @@ pub(super) struct DiscordPost {
     /// Whether the reply mentions the author of that message.
     #[serde(default, rename = "mentionAuthor")]
     mention_author: bool,
+    /// Whom the message may mention at most. It then also says whether the reply
+    /// mentions the author, and `mentionAuthor` cannot say otherwise.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    allowed_mentions: Option<Allowed>,
 }
 
-request!(DiscordPost, "discord_post", optional: ["replyTo", "mentionAuthor"],
+request!(DiscordPost, "discord_post", optional: ["replyTo", "mentionAuthor", "allowed_mentions",
+        "allowed_mentions.parse", "allowed_mentions.users", "allowed_mentions.roles", "allowed_mentions.replied_user"],
     example: {"session":"b".repeat(64), "channel":"123", "content":"Hello", "nonce":"n1",
-        "replyTo":"456", "mentionAuthor":true});
+        "replyTo":"456", "mentionAuthor":true,
+        "allowed_mentions":{"parse":["roles", "everyone"], "users":["789"], "roles":[], "replied_user":true}});
 
 /// Discord allows any text, and the receipts only some. The prefix keeps these
 /// apart from the nonces of Intercord's own route.
@@ -82,7 +89,7 @@ impl MemberCommand for DiscordPost {
     const MAY_TAKE_RIGHTS: bool = false;
     const FOR_BOTS: bool = true;
 
-    fn prepare(self) -> Result<(Digest, Self), Failure> {
+    fn prepare(mut self) -> Result<(Digest, Self), Failure> {
         let nonce = &self.nonce;
         if !valid_discord_id(&self.channel)
             || !chat::valid_content(&self.content)
@@ -90,8 +97,15 @@ impl MemberCommand for DiscordPost {
             || nonce.chars().any(char::is_control)
             || (self.reply_to.as_deref()).is_some_and(|id| !valid_discord_id(id))
             || self.mention_author && self.reply_to.is_none()
+            || (self.allowed_mentions.as_ref()).is_some_and(|allowed| {
+                !allowed.is_valid() || self.mention_author && !allowed.answered()
+            })
         {
             return Err(Failure::Invalid);
+        }
+        if let Some(allowed) = &self.allowed_mentions {
+            // Libraries also say it for a message that answers nothing.
+            self.mention_author = allowed.answered() && self.reply_to.is_some();
         }
         Ok((self.session, self))
     }
@@ -140,6 +154,7 @@ impl MemberCommand for DiscordPost {
                     reply_to,
                     mention_author: input.mention_author,
                     current: true,
+                    allowed_mentions: input.allowed_mentions.clone(),
                 };
                 let sent = match post.write(None, ctx, &granted)? {
                     Ok(sent) => sent,
