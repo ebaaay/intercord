@@ -271,6 +271,17 @@ fn client_harness(public_key: &Path) {
                 collections_with(&host.database(), text);
             }
             "media-audit" => media_audit(&host),
+            "community-state" => {
+                let state = stored_state(&host.database(), super::COMMUNITY);
+                println!("harness-community-state {}", serde_json::json!(state));
+            }
+            "verify" => {
+                let mut command = super::support::command(&host);
+                let output = command.arg("--verify").output().unwrap();
+                let report = String::from_utf8_lossy(&output.stdout);
+                let answer = serde_json::json!([output.status.code(), report]);
+                println!("harness-verify {answer}");
+            }
             command @ ("ownership-state" | "pin-ownership-proofs") if both => {
                 let db = host.database();
                 if command == "pin-ownership-proofs" {

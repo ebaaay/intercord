@@ -2044,6 +2044,9 @@ li:has([class*="cozyMessage_"]:not([class*="groupStart_"])) > .ic-message-sticke
 }
 
 .ic-emoji-list {
+    display: grid;
+    column-gap: 12px;
+    grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) auto;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -2053,8 +2056,9 @@ li:has([class*="cozyMessage_"]:not([class*="groupStart_"])) > .ic-message-sticke
     display: grid;
     min-height: 48px;
     align-items: center;
-    gap: 12px;
-    grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) auto;
+    /* One set of columns for all rows, because only some have a button at the end. */
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
     padding-block: 6px;
     border-bottom: 1px solid var(--border-subtle);
     overflow-wrap: anywhere;

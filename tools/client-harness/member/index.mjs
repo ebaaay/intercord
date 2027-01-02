@@ -28,6 +28,7 @@ export const required = [
   "member-expressions",
   "member-stickers",
   "member-onboarding",
+  "member-customization",
   "member-media",
   "member-voice",
   "discord-return",

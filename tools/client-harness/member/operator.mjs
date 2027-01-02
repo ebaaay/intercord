@@ -89,6 +89,8 @@ async function gateway(directory, publicKey, cleanup, twoCommunities, media, voi
     auditLog: () => command("audit-log", "harness-audit-log "),
     collectionsWith: text => command("collections-with " + text, "harness-collections-with "),
     mediaAudit: () => command("media-audit", "harness-media "),
+    communityState: () => command("community-state", "harness-community-state "),
+    verify: () => command("verify", "harness-verify "),
     forumCounts: () => command("forum-counts", "harness-forum-counts "),
     ownershipState: (pinProofs = false) => command(pinProofs ? "pin-ownership-proofs" : "ownership-state", "harness-ownership-state "),
     async restart(command) {
@@ -215,6 +217,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     const media = new Set();
     return {...operator, get owner() { return owner; }, second, hidden, hiddenName, openMember, rememberDirectory, ownershipState: backend.ownershipState,
       moderationAudit: backend.moderationAudit, forumCounts: backend.forumCounts,
+      communityState: backend.communityState, verify: backend.verify,
       auditLog: backend.auditLog, collectionsWith: backend.collectionsWith,
       mediaAudit: backend.mediaAudit, rememberMedia: (...values) => values.forEach(value => media.add(value)),
       rememberForumData: (...values) => values.forEach(value => forumData.add(value)),
