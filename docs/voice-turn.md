@@ -2,7 +2,7 @@
 
 Voice traffic reaches the SFU only through a TURN relay on the same host. This page is for the operator who runs that relay. It covers coturn, the private link behind it and the credentials that the gateway issues.
 
-**Voice does not work yet.** The gateway hands out these credentials on its voice socket, but the app has no button for a call. The [voice contract](voice-chat.md) lists what is missing.
+**No host offers voice to its members yet.** Calls through this relay work in a [test with real browsers](../tools/voice-it/README.md), and a later release switches them on. The [voice contract](voice-chat.md) lists what is missing.
 
 **You decide whether and when to deploy this.** Nothing in Intercord opens a port, creates a DNS record, requests a certificate or starts the relay for you. Do none of that before a release says that voice is ready.
 
@@ -239,4 +239,4 @@ mix deps.get --check-locked
 deploy/coturn/test/run.sh /path/to/coturn-build/turnserver
 ```
 
-`deploy/coturn/test/units.sh` installs the systemd units of the relay and checks them. `deploy/sfu/test/units.sh` does the same for the voice service, beside a real community host and the private link, without coturn and without a call. Both refuse to run anywhere except on a disposable CI runner. No real browser, member or public network is part of these checks.
+`deploy/coturn/test/units.sh` installs the systemd units of the relay and checks them. `deploy/sfu/test/units.sh` does the same for the voice service, beside a real community host and the private link, without coturn and without a call. Both refuse to run anywhere except on a disposable CI runner. No real browser, member or public network is part of these checks. [tools/voice-it](../tools/voice-it/README.md) makes calls between real browsers through this relay configuration, without systemd.
