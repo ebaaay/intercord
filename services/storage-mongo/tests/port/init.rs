@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 51] = [
+const EXPECTED: [(&str, &[&str]); 53] = [
     ("attachment_dimensions", &[]),
     ("attachment_nonces", &[]),
     ("attachments", &[]),
@@ -45,6 +45,8 @@ const EXPECTED: [(&str, &[&str]); 51] = [
         "bans",
         &["_id.origin_1__id.community_1_discord_id_1 unique partial"],
     ),
+    ("bot_tokens", &[]),
+    ("bots", &[]),
     ("channel_tombstones", &[]),
     ("chat_counters", &[]),
     ("community_banners", &[]),
@@ -426,12 +428,14 @@ fn the_worker_requires_all_but_five_entries() {
         // first name the one for profiles. The first moderation creates the audit log,
         // the first picture and banner, the first attached one that for dimensions, the first role icon, sticker and emoji
         // their own, the first rule the one for automatic moderation, and the first webhook and the first event
-        // their own. The first questions for new members and the first answer do the same.
+        // their own, and the first bot two. The first questions for new members and the first answer do the same.
         let later = [
             "attachment_dimensions",
             "audit_log",
             "automod_rules",
             "bans",
+            "bot_tokens",
+            "bots",
             "community_banners",
             "community_emoji",
             "community_icons",
@@ -716,9 +720,9 @@ fn interrupted_at_every_step() {
         }
         clear(&db);
         steps += 1;
-        // Each round makes some 45 files, and the server closes dropped ones
+        // Each round makes some 120 files, and the server closes dropped ones
         // late. Many systems allow it only 1,024 open files.
-        if steps % 8 == 0 {
+        if steps % 4 == 0 {
             fixture = server();
             db = fixture.database();
             admin = fixture.admin();

@@ -21,6 +21,7 @@ const staff = bits(0, 1, 2, 4, 5, 13, 28, 30, 40, 43, 51);
 // a route takes it out of here and causes it below, or names the scenario that does.
 const elsewhere = new Map([
   ...[50, 51, 52].map(action => [action, "webhooks: the storage worker only, no route yet"]),
+  ...[28].map(action => [action, "bots: the storage worker only, no route yet"]),
   ...[100, 101].map(action => [action, "scheduled events: the storage worker only, no route yet"])
 ]);
 

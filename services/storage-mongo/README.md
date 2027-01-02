@@ -208,6 +208,7 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 - a missing collection or index, a row that the worker cannot read, and a collection that this version does not know, unless its rows name another community,
 - the owner, roles, timeouts, bans, consents, invites, names and removed channels, compared with the members and the audit history, for example an invite that was revoked but exists, or a member who is banned,
 - webhooks that are missing, were deleted or differ from the requests that changed them, by an unknown member, or more than 15 in a channel,
+- bots that are missing, differ from the request that made them, are people or joined again, more than 5 at once, and tokens of nobody who is a bot,
 - joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round,
 - messages, uploads and forum writes without their request receipt, audit row or outbox row, and the reverse,
 - edits and deletions without their receipt or their row in `message_changes`, a deleted message that exists again, and a receipt that still describes one,
@@ -995,7 +996,7 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | Works | Answers `denied` |
 | --- | --- |
 | `join`, `resume`, `revoke`, `auth`, `renew`, `leave` | |
-| `channels`, `directory`, `ownership` | every settings, channel, role, permission, invite, webhook, ban and moderation command, also those that only read |
+| `channels`, `directory`, `ownership` | every settings, channel, role, permission, invite, webhook, bot, ban and moderation command, also those that only read |
 | `history`, `history_page`, `message_page`, `message_window`, `discord_messages`, `search`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
 | `message_delete` for one's own message | `message_delete` for the message of somebody else |
 | `channel_read` | `channel_read` with `post`, which asks for the right to post |
@@ -1237,6 +1238,27 @@ A webhook lets a program that is no member post in one text or announcement chan
 - **Rollback.** A worker from before webhooks can run beside this one. It leaves the rows when it deletes a channel. That channel's ID is never used again, so nobody can manage or use them. Its `--verify` calls the collection, the `audit` rows and the new log entries damage, and its `--backup` refuses, so use this version for both.
 - **Backups.** A restored backup brings back webhooks that were deleted since, and earlier tokens. Renew or delete them after a restore.
 
+## Bots
+
+**No token opens anything yet.**
+
+A bot is a member that is a program. It has a name, can have roles, and can be kicked, banned and timed out like a person. Only the owner makes and lists bots. Nobody can remove one yet, except with a kick or ban. Discord allows that to everyone with `MANAGE_GUILD`, but here nobody else should create a way in yet. The gateway has no route for them.
+
+| Command | Fields besides `session` | Answer |
+| --- | --- | --- |
+| `bots` | None | `bots`, oldest first, each with `bot` (the member ID), `id` (the one on Discord's routes), `name`, `permissions`, `channels`, `creator` and `createdAt` |
+| `bot_create` | `name`, `permissions`, `channels`, `request_id` | `bot`, `id` and `token` |
+
+Each answer to a change also says `changed` and `retry`.
+
+- **What it may do at most** is fixed when it is made. `permissions` is a decimal number with `VIEW_CHANNEL`, and nothing beyond that, `READ_MESSAGE_HISTORY` and `SEND_MESSAGES`. `channels` has 1 to 10 text channels. A channel that is missing or of another kind gets `not_found`.
+- **The token** is `icb1.`, the bot's ID, a full stop and 256 bits from the system's random source as 43 characters. The worker shows it once and stores only its SHA-256 digest. An exact repeat with the same `request_id` changes nothing and has `"token": null`.
+- **Limits.** A name has 1 to 32 characters and contains neither `discord` nor `clyde`. A community has at most 5 bots at once, and they count as members. Like a person who left, a removed bot keeps its place among the 256. Past either limit the answer is `too_many`. The owner can make ten changes to bots in ten seconds.
+- **The end.** A kick and a ban each end the membership and the token in one transaction. A removed bot never comes back: a new one is another member with another ID.
+- **Storage.** `bots` has one row for each bot that there ever was, and `bot_tokens` one for each token that works. MongoDB creates both with the first bot, so an upgrade needs no preparation. Making one writes one `audit` row, `bot_changed`, and one entry in the [audit log](#audit-log).
+- **Backups hold no token.** After `--restore` no bot can sign in, whatever its token was: the restored community could otherwise accept a token that was replaced since, or that of a bot that was removed since. Copies that MongoDB's own tools make do hold the digests. Delete the rows of `bot_tokens` after you restore one.
+- **Rollback.** A worker from before bots can run beside this one. It knows no token, so no bot gets in through it, and it shows a bot like any other member. If it kicks or bans a bot, the token's row stays and lets nobody in. Its `--verify` calls the collections, the `audit` rows and the new log entries damage, and its `--backup` refuses, so use this version for both.
+
 ## What a removed member learns
 
 A command from a sign-in whose membership a moderator ended answers `unauthorized` with `because`: `banned` while a ban holds, otherwise `kicked`. It is read in the command's transaction, from the ban and from the `audit` row of that departure, so every worker knows it. The answer never has the moderator or their reason. Discord keeps the reason [in the audit log](https://docs.discord.com/developers/resources/guild#remove-guild-member) too. An unknown bearer, a member who left and a sign-in of another Discord account get plain `unauthorized`. Kicks and bans leave the ended sign-ins in memory until they expire, at most 15 minutes, only to say this: every command still asks the database.
@@ -1269,7 +1291,7 @@ After an `unknown` answer, that commit may stay open for a while. If it belongs 
 
 The gateway's route and the meaning of each field are in [the audit log document](../../docs/audit-log.md).
 
-`audit_log` holds what moderators did, for people to read. Each of these writes one entry in its own transaction: kicks, bans, lifted bans, timeouts that are set, changed or removed, channels and their order and permissions, roles and their order, roles of members, settings, the community's picture and banner, role icons, custom emoji, stickers, invites that are made or revoked, webhooks that are made, changed, renewed or deleted, a deletion of someone else's message, messages that are pinned or unpinned, a thread that is pinned, locked or archived, rules of automatic moderation, scheduled events, the questions for new members, and a new owner. Refused, repeated and unchanged requests write none. What members do for themselves is not logged, and neither is taking away someone's reactions, because Discord's log has no entry for it. A test runs every command and fails for one that writes and is neither logged nor named there. The receipts in `audit` are separate and stay as they are. The log starts with this version: older actions, and those of an older worker beside a new one, have no entry. After a rollback, a worker from before [#430](https://github.com/ebaaay/intercord/pull/430) answers `unavailable` for the log while entries with the newer kinds of changes, such as those about channels or roles, are on the page.
+`audit_log` holds what moderators did, for people to read. Each of these writes one entry in its own transaction: kicks, bans, lifted bans, timeouts that are set, changed or removed, channels and their order and permissions, roles and their order, roles of members, settings, the community's picture and banner, role icons, custom emoji, stickers, invites that are made or revoked, webhooks that are made, changed, renewed or deleted, bots that are made, a deletion of someone else's message, messages that are pinned or unpinned, a thread that is pinned, locked or archived, rules of automatic moderation, scheduled events, the questions for new members, and a new owner. Refused, repeated and unchanged requests write none. What members do for themselves is not logged, and neither is taking away someone's reactions, because Discord's log has no entry for it. A test runs every command and fails for one that writes and is neither logged nor named there. The receipts in `audit` are separate and stay as they are. The log starts with this version: older actions, and those of an older worker beside a new one, have no entry. After a rollback, a worker from before [#430](https://github.com/ebaaay/intercord/pull/430) answers `unavailable` for the log while entries with the newer kinds of changes, such as those about channels or roles, are on the page.
 
 The `audit_log` command needs `VIEW_AUDIT_LOG` or `ADMINISTRATOR`, or the owner. As in Discord, whoever has it sees every entry, also about private channels. Only entries about [private threads](#private-threads-in-text-channels) are for those who see the thread. It takes a `limit` of 1 to 50 and optionally `actor`, `action` (Discord's number) and `before`, and answers `entries`, newest first, and `next`. An entry has `id`, `action`, `actor` (null if the host acted by itself) and, where they apply, `target`, `channel`, `reason`, `count`, `changes` and `cut`, which says that some changes did not fit. A change has a `key`, named as in Discord where Discord has one, and `old`, `new` or both, each a text, a whole number or a boolean. `about` names the role or member that a channel's rule is for, or the role that a member got (`$add`) or lost (`$remove`). `replace_roles` and `replace_channels` write one entry without a target, of the action 31 or 11, and each of its changes has the `id` of the role, channel or member it belongs to. An ID holds the time in the layout of Discord's IDs and random bits, so it does not tell how many entries there are. Send `next` as `before` for the next page; null means the end. With a filter, one answer looks at 500 entries at most and can be empty although `next` is set. An answer stays below 512 KiB. A damaged entry answers `unavailable`.
 

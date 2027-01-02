@@ -467,7 +467,7 @@ impl Store<'_> {
         Ok(alone)
     }
 
-    fn active_among(
+    pub(super) fn active_among(
         &self,
         session: &mut ClientSession,
         members: &BTreeSet<String>,

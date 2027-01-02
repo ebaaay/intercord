@@ -92,6 +92,7 @@ impl Half {
         extra("proofs", vec![with("proof", 1)]);
         extra("upgrades", vec![with("upgrade", 1)]);
         extra("sign_ins", vec![with("member", 1)]);
+        extra("bot_tokens", vec![with("member", 1)]);
         extra("read_states", (0..MANY).map(|n| with("n", n)).collect());
         let mut rows = stored(&db);
         for (name, rows) in &mut rows {

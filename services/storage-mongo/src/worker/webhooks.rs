@@ -263,8 +263,8 @@ pub(super) fn valid_webhook_id(id: &str) -> bool {
     })
 }
 
-/// A new name. As in Discord, it cannot pass for Discord itself.
-fn valid_name(name: &str) -> bool {
+/// A new name, also of a bot. As in Discord, it cannot pass for Discord itself.
+pub(super) fn valid_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     displayable(name, MAX_NAME) && !["clyde", "discord"].iter().any(|word| lower.contains(word))
 }
@@ -282,11 +282,11 @@ fn requested_id(scope: Scope, member: &str, request: &str) -> String {
     format!("webhook-{}", &hash[..32])
 }
 
-/// 256 random bits, and the digest that is stored in their place.
-fn fresh_token() -> MongoResult<(Zeroizing<String>, Binary)> {
+/// 256 random bits after a prefix, and the digest that is stored in their place.
+pub(super) fn fresh_token(prefix: &str) -> MongoResult<(Zeroizing<String>, Binary)> {
     let mut secret = Zeroizing::new([0; 32]);
     getrandom::fill(&mut *secret).map_err(|_| Error::custom(StoreError::Unavailable))?;
-    let token = Zeroizing::new(URL_SAFE_NO_PAD.encode(*secret));
+    let token = Zeroizing::new(format!("{prefix}{}", URL_SAFE_NO_PAD.encode(*secret)));
     let digest = Binary {
         subtype: BinarySubtype::Generic,
         bytes: Sha256::digest(token.as_bytes()).to_vec(),
@@ -416,7 +416,7 @@ fn answer(id: &str, retry: bool, changed: bool) -> Value {
 
 /// The token is null in the answer to a repeated request. It was in the first
 /// answer, and if that was lost, only a new token helps.
-fn with_token(mut answer: Value, token: Option<&str>) -> Value {
+pub(super) fn with_token(mut answer: Value, token: Option<&str>) -> Value {
     answer["token"] = json!(token);
     answer
 }
@@ -514,7 +514,7 @@ impl MemberCommand for WebhookCreate {
             channel: input.channel.clone(),
             name: input.name.clone(),
         };
-        let (token, digest) = fresh_token()?;
+        let (token, digest) = fresh_token("")?;
         ctx.store
             .db
             .collection::<Document>(WEBHOOKS)
@@ -642,7 +642,7 @@ impl MemberCommand for WebhookRenew {
             return Ok(Err(failure));
         }
         ctx.store.departure_fence(ctx.session)?;
-        let (token, digest) = fresh_token()?;
+        let (token, digest) = fresh_token("")?;
         set(ctx, &id, doc! { "digest": digest })?;
         // The log says that there is a new token, and nothing about it.
         let renewed = vec![Change::new("token_renewed", None, Some(true))];

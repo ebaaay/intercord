@@ -229,7 +229,11 @@ fn a_community_in_use_can_be_saved() {
     assert!(signed_in.count_documents(doc! {}).run().checked() > 0);
     assert!(!names(&first.join("rows")).contains(&"sign_ins.bson".to_owned()));
     let mut all = collections();
-    all.retain(|collection| collection.name != "sign_ins");
+    // The same for the token of a bot.
+    let tokens = db.collection::<Document>("bot_tokens");
+    assert!(tokens.count_documents(doc! {}).run().checked() > 0);
+    assert!(!names(&first.join("rows")).contains(&"bot_tokens.bson".to_owned()));
+    all.retain(|collection| !["bot_tokens", "sign_ins"].contains(&collection.name));
     assert_eq!(listed.len(), all.len());
     for (collection, entry) in all.iter().zip(listed) {
         let stored = db.collection::<RawDocumentBuf>(collection.name);

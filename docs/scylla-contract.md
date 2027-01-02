@@ -222,6 +222,39 @@ limit of 15 in a channel needs a conditional update on a counter for that channe
 Removing a channel marks it first and then deletes its webhooks. Readers ignore a
 webhook of a removed channel, and a repair worker deletes what is left.
 
+## Bots
+
+```sql
+CREATE TABLE bots (
+    origin text,
+    community text,
+    member text,
+    name text,
+    permissions bigint,
+    channels list<text>,
+    creator text,
+    created_at timestamp,
+    PRIMARY KEY ((origin, community), member)
+);
+
+CREATE TABLE bot_tokens (
+    origin text,
+    community text,
+    member text,
+    digest blob,
+    PRIMARY KEY ((origin, community), member)
+);
+```
+
+Each has one partition for a community. Looking for a token reads all of its
+partition, which has at most one row for each bot. A row in `bots` never changes
+and is never deleted. MongoDB replaces a token, or ends it with the membership, in
+one transaction with the check that a message of the bot makes. Here a new token is
+one write to one row, so the old one ends with it. A token that a departure left
+behind opens nothing, because every command also asks whether the bot is a member.
+A message can still pass if its check came just before. The limit of 5 needs the
+same conditional update as the limit of members.
+
 ## Message search
 
 MongoDB keeps one `message_search` row per live message, with its author and

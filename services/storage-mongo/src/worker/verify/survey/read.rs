@@ -11,7 +11,9 @@ use crate::{
     worker::{
         attachment,
         attachment_dimensions::Dimensions,
-        audit_log as log, automod, channel_commands, chat,
+        audit_log as log, automod,
+        bots::{self, Bot},
+        channel_commands, chat,
         community_icon::{self, BANNER, ICON},
         community_settings, corrupt, custom_emoji as emoji,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
@@ -375,6 +377,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         onboarding::EVENT => onboarding_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
         webhooks::EVENT => webhook_event(survey, row)?,
+        bots::EVENT => bot_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
         scheduled_events::EVENT => scheduled_event(survey, row)?,
         role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
@@ -871,6 +874,20 @@ fn webhook_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     Ok(())
 }
 
+fn bot_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let action = text(row, "action")?;
+    if !["created"].contains(&action) {
+        survey.problem("audit", UNKNOWN_EVENT);
+        return Ok(());
+    }
+    requested(survey, row, bots::EVENT)?;
+    let (bot, intent) = (text(row, "target")?, text(row, "intent")?);
+    require(row.len() == 8 && pairwise(bot) && attachment::digest_text(intent))?;
+    let made = (text(row, "actor")?.to_owned(), intent.to_owned());
+    survey.bots_made.insert(bot.to_owned(), made);
+    Ok(())
+}
+
 fn deletion_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (channel, seq) = (text(row, "channel")?, number(row, "seq")?);
     let event = message_actions::DELETE_EVENT;
@@ -1029,6 +1046,18 @@ pub(in crate::worker) fn channel_tombstones(
     require(row.len() == 2 && valid_id(channel) && revision >= 0)?;
     let channel = survey.name(channel);
     survey.removed.insert(channel, revision);
+    Ok(())
+}
+
+pub(in crate::worker) fn bot_tokens(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (bot, _) = bots::token(survey.layout.scope, row)?;
+    survey.bot_tokens.insert(bot);
+    Ok(())
+}
+
+pub(in crate::worker) fn bots(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let bot = Bot::from_row(survey.layout.scope, row)?;
+    survey.bots.push(bot);
     Ok(())
 }
 

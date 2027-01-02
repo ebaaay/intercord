@@ -221,7 +221,9 @@ fn accepted_problems_come_back_as_they_were() {
     let output = accepting(restore(&place, &backup), &good);
     ended(&output, 0, "It has the problems that you accepted");
     let mut expected = stored(&db);
-    expected.get_mut("sign_ins").unwrap().clear();
+    for name in ["bot_tokens", "sign_ins"] {
+        expected.get_mut(name).unwrap().clear();
+    }
     assert!(stored(&place.database()) == expected);
     assert_eq!(names(&place.dir.join("objects")), names(&objects));
     check(&place, true);

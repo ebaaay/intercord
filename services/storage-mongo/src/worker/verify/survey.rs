@@ -11,6 +11,7 @@ pub(in crate::worker) mod read;
 
 use super::{
     super::{
+        bots::Bot,
         schema::Collection,
         stickers::Words,
         webhooks::{Version, Webhook},
@@ -380,6 +381,11 @@ pub(in crate::worker) struct Survey<'a> {
     onboarding_saves: Vec<(i64, String)>,
     /// Who answered its questions, in which membership.
     answers: Vec<(Name, i64)>,
+    bots: Vec<Bot>,
+    /// Who made each bot, and what the request asked for.
+    bots_made: HashMap<String, (String, String)>,
+    /// The bots that have a token.
+    bot_tokens: HashSet<String>,
     webhooks: Vec<Webhook>,
     /// A webhook before and after each request to change it, by its ID.
     webhook_edits: Vec<(String, Option<Version>, Option<Version>)>,
@@ -531,6 +537,9 @@ impl<'a> Survey<'a> {
             onboarding: None,
             onboarding_saves: Vec::new(),
             answers: Vec::new(),
+            bots: Vec::new(),
+            bots_made: HashMap::new(),
+            bot_tokens: HashSet::new(),
             webhooks: Vec::new(),
             webhook_edits: Vec::new(),
             webhook_makers: HashMap::new(),

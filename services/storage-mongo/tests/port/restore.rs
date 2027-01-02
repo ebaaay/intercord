@@ -120,8 +120,10 @@ impl Source {
         assert_eq!(port.send(long)["ok"], true);
         let mut rows = stored(&fixture.database());
         assert!(rows.len() == collections().len() && rows.values().all(|rows| !rows.is_empty()));
-        // A restore brings nobody's sign-in back.
-        rows.get_mut("sign_ins").unwrap().clear();
+        // A restore brings nobody's sign-in back, and no token of a bot.
+        for name in ["bot_tokens", "sign_ins"] {
+            rows.get_mut(name).unwrap().clear();
+        }
         let backup = saved(&fixture, &target(&fixture)).0;
         Self {
             fixture,

@@ -407,6 +407,8 @@ pub fn populate(fixture: &Fixture) -> Port {
     let ended = send(webhook("general", "Ended"))["webhook"].clone();
     send(json!({"op":"webhook_delete","session":hash("ann"),"webhook":ended,"request_id":"ended"}));
 
+    send(bots::create("ann", "Dice", &["general"]));
+
     // An event that somebody changed and two look forward to, and one that was cancelled.
     let party = scheduled_events::outside("Party", DateTime::now().timestamp_millis() + 86_400_000);
     let event = send(scheduled_events::create("ann", &party, "event-1"))["event"].clone();
@@ -797,6 +799,7 @@ fn each_kind_of_damage_is_found() {
         let unrecorded = [
             "attachment_dimensions",
             "audit_log",
+            "bot_tokens",
             "community_banners",
             "community_icons",
             "invites",

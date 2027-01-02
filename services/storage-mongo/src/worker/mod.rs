@@ -13,6 +13,7 @@ mod audit_log;
 pub(crate) mod automod;
 mod backup;
 mod bans;
+mod bots;
 mod catalog;
 mod change_request;
 mod channel_commands;
@@ -220,6 +221,7 @@ const FEATURES: &[Feature] = &[
     audit_log::FEATURE,
     automod::FEATURE,
     bans::FEATURE,
+    bots::FEATURE,
     catalog::FEATURE,
     channel_commands::FEATURE,
     channel_permissions::FEATURE,

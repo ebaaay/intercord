@@ -935,6 +935,8 @@ mod tests {
         assert_eq!(
             open(Access::Owner),
             [
+                "bot_create",
+                "bots",
                 "replace_channels",
                 "replace_roles",
                 "roles",

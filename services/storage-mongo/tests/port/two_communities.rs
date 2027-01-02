@@ -1,7 +1,7 @@
 //! Two workers, one database. Each worker serves its own community, so every
 //! row and every credential must stay on its side.
 use super::{
-    apply_timeout, attachment_get, attachment_upload, automod, canonical, check, command,
+    apply_timeout, attachment_get, attachment_upload, automod, bots, canonical, check, command,
     community_banner, community_icon, custom_emoji, forum_channels, forum_list, forum_post,
     forum_reply, forum_tags, forum_thread, forum_thread_page, forum_update, hash, init, kick,
     message_embeds, number, onboarding, onboarding_answers, png, polls, post, proof,
@@ -35,7 +35,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 50] = [
+const COLLECTIONS: [&str; 53] = [
     "attachment_dimensions",
     "attachment_nonces",
     "attachments",
@@ -43,6 +43,8 @@ const COLLECTIONS: [&str; 50] = [
     "audit_log",
     "automod_rules",
     "bans",
+    "bot_tokens",
+    "bots",
     "channel_tombstones",
     "chat_counters",
     "community_banners",
@@ -54,6 +56,7 @@ const COLLECTIONS: [&str; 50] = [
     "forum_nonces",
     "forum_threads",
     "invites",
+    "member_profiles",
     "member_timeouts",
     "members",
     "message_changes",
@@ -392,6 +395,8 @@ fn foreign_session(port: &mut Port, seed: &str) {
         pin(seed, "general", "msg-1", true),
         json!({"op":"pins","session":hash(seed),"channel":"general"}),
         webhook(seed),
+        bots::list(seed),
+        bots::create(seed, "Foreign", &["general"]),
         json!({"op":"webhooks","session":hash(seed),"channel":"news"}),
         owned("emojis", seed),
         custom_emoji::add(seed, "retro", &custom_emoji::still("x"), "foreign"),
@@ -750,6 +755,11 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(reply["ok"], seed == "bob-2", "{reply}");
     }
 
+    // And a bot of the same name.
+    let [bot_one, bot_two] = [(&mut one, "ann-1"), (&mut two, "ann-2")]
+        .map(|(port, seed)| bots::made(port, bots::create(seed, "Dice", &["general"])).0);
+    assert_ne!(bot_one, bot_two);
+
     // Ann makes the same webhook in both.
     let [hook_one, hook_two] = [(&mut one, "ann-1"), (&mut two, "ann-2")].map(|(port, seed)| {
         let made = port.send(webhook(seed));
@@ -852,6 +862,7 @@ fn communities_sharing_a_database_stay_separate() {
                 .unwrap()
                 .iter()
                 .map(|entry| entry["member"].as_str().unwrap().to_owned())
+                .filter(|member| ![&bot_one, &bot_two].contains(&member))
                 .collect::<Vec<_>>()
         })
     };

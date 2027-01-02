@@ -44,7 +44,7 @@ The names are those of [Discord's audit log](https://docs.discord.com/developers
 | `id` | always | Decimal string. The upper bits are milliseconds since 2015, as in Discord's IDs |
 | `action_type` | always | Discord's number. A client shows a type it does not know as "other" |
 | `user_id` | always | The member who did it, or null for the host itself |
-| `target_id` | always | The member, role, channel, invite, webhook, event, question or thread, or null |
+| `target_id` | always | The member, role, channel, invite, webhook, event, question or thread, or null. A bot is a member |
 | `options` | if it has one | `channel_id`, and `count` as a decimal string |
 | `reason` | if given | One line of 1 to 512 characters |
 | `changes` | if any | 1 to 25 changes |
@@ -57,6 +57,7 @@ The names are those of [Discord's audit log](https://docs.discord.com/developers
 | 13, 14, 15 | Channel whose rules were made, changed, removed |
 | 20, 22, 23, 24 | Member kicked, banned, unbanned, timed out or not any more |
 | 25 | Member who got or lost a role |
+| 28 | Bot added. Its changes have the keys `name`, `permissions` and `channel_id`, the last one once for each channel |
 | 30, 31, 32 | Role made, changed, deleted |
 | 33 | null: a new order of roles |
 | 40, 42 | Invite made, revoked |
@@ -91,6 +92,7 @@ These keys and values are not as in Discord. A route that promises Discord's for
 | `type` of a channel | `text`, `announcement`, `forum`, `voice` or `category` | A number |
 | `color` | `#rrggbb`, missing without a color | A number |
 | `position` of a role | Changes of 33, one for each role | No changes |
+| `permissions`, `channel_id` of a new bot | The most that it may do, and a channel where | None |
 | `available_tags` | The names in one string, with `(required)` and `(moderated)`. Both sides are equal if a tag was replaced by another of the same name | A list |
 | `guidelines` | Text of a forum | `topic` |
 | `synced` | Whether a channel follows its category's rules | None |

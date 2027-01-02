@@ -7,6 +7,8 @@ use super::{
 use crate::worker::{
     attachment,
     attachment_dimensions::DIMENSIONS,
+    bots::{BOTS, GENERATION, MAX_BOTS, TOKENS},
+    change_request,
     community_icon::{BANNER, ICON},
     custom_emoji::MAX_OF_A_KIND,
     init::Refusal,
@@ -107,6 +109,7 @@ impl Survey<'_> {
             self.profiles(),
             self.invites(),
             self.webhooks(),
+            self.bots(),
             self.messages(),
             self.message_log(),
             self.reactions(),
@@ -212,6 +215,20 @@ impl Survey<'_> {
                 found.push((
                     "message_pins",
                     "pins that an older worker left when it deleted their message",
+                ));
+            }
+        }
+        for bot in &self.bots {
+            let token = self.bot_tokens.contains(&bot.member);
+            if token && !self.is_member(&bot.member) {
+                found.push((
+                    TOKENS,
+                    "tokens of former members, which an older worker left and which let nobody in",
+                ));
+            } else if !token && self.is_member(&bot.member) {
+                found.push((
+                    BOTS,
+                    "bots without a token, as after a restore. Each needs a new one",
                 ));
             }
         }
@@ -957,6 +974,49 @@ impl Survey<'_> {
     fn is_removed(&self, channel: &str) -> bool {
         let name = self.names.get(channel);
         name.is_some_and(|name| self.removed.contains_key(name))
+    }
+
+    fn is_member(&self, id: &str) -> bool {
+        let name = self.names.get(id);
+        let person = name.and_then(|name| self.people.get(name));
+        person.is_some_and(|person| person.active)
+    }
+
+    /// The row of a bot stays for good. Without it, a program would look like a
+    /// person.
+    fn bots(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for bot in &self.bots {
+            let name = self.names.get(&bot.member);
+            match name.and_then(|name| self.people.get(name)) {
+                None => problems.push((BOTS, "bots that are no members")),
+                Some(person) if person.discord_id.is_some() => {
+                    problems.push((BOTS, "bots that are people"));
+                }
+                Some(person) if person.active && person.generation != GENERATION => {
+                    problems.push((BOTS, "bots that joined again"));
+                }
+                Some(_) => {}
+            }
+            let asked = change_request::intent("created", &bot.content());
+            match self.bots_made.get(&bot.member) {
+                None => problems.push(("audit", "requests for bots that are missing")),
+                Some(made) if *made != (bot.creator.clone(), asked) => {
+                    problems.push((BOTS, "bots that differ from the audit history"));
+                }
+                Some(_) => {}
+            }
+        }
+        let stored: HashSet<_> = self.bots.iter().map(|bot| &bot.member).collect();
+        let lost = self.bots_made.keys().filter(|bot| !stored.contains(bot));
+        problems.extend(lost.map(|_| (BOTS, "bots that are missing")));
+        let strange = self.bot_tokens.iter().filter(|bot| !stored.contains(bot));
+        problems.extend(strange.map(|_| (TOKENS, "tokens of nobody who is a bot")));
+        let here = self.bots.iter().filter(|bot| self.is_member(&bot.member));
+        if here.count() > MAX_BOTS {
+            problems.push((BOTS, "more than 5 bots at once"));
+        }
+        problems
     }
 
     /// Every change of a webhook is in the audit history, but only the removal

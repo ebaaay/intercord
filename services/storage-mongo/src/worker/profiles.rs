@@ -82,6 +82,14 @@ fn valid_avatar(value: &str) -> bool {
 }
 
 impl Profile {
+    /// A bot has only the name that the owner gave it.
+    pub(super) fn of_bot(name: &str) -> Self {
+        Self {
+            global_name: Some(name.to_owned()),
+            ..Self::default()
+        }
+    }
+
     fn fields(&self) -> [(&'static str, &Option<String>, Fits); 3] {
         [
             ("username", &self.username, valid_username),
