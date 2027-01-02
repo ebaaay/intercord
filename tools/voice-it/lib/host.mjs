@@ -17,6 +17,7 @@ export function grantKey() {
 
 // The run has the real root to make its networks. The programs of the host get users of their own, as in production.
 export const SFU_USER = 65534;
+export const TURN_USER = Number(process.env.VOICE_IT_TURN_USER);
 export const GATEWAY_USER = Number(process.env.VOICE_IT_UID);
 export const GATEWAY_GROUP = Number(process.env.VOICE_IT_GID);
 export const as = (user, program, ...args) =>

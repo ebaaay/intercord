@@ -1,7 +1,7 @@
 // Runs outside the sandbox and trusts nothing but the result lines, so a run that dies early cannot pass.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { IMPLEMENTED, NOT_IMPLEMENTED, PARTS, realPart } from "./checks.mjs";
+import { ACCEPTANCE, IMPLEMENTED, NOT_IMPLEMENTED, PARTS, realPart } from "./checks.mjs";
 
 export const EXIT = { ok: 0, failed: 1, notImplemented: 3 };
 
@@ -50,6 +50,37 @@ export function judge(lines, { allowNotImplemented = false, implemented = IMPLEM
     return { code, problems, parts: known, stubs, accepted, passed: implemented.length, open: notImplemented.length };
 }
 
+// Every group once, each with real parts only, and nothing left over. `runs` holds the lines of each run.
+export function judgeAcceptance(runs, { groups = ACCEPTANCE, notImplemented = NOT_IMPLEMENTED } = {}) {
+    const problems = [];
+    const named = runs.map(lines => lines.filter(line => line && Object.hasOwn(line, "group")).map(line => line.group).join());
+    for (const group of Object.keys(groups)) {
+        const count = named.filter(name => name === group).length;
+        if (count !== 1) problems.push(`${group}: ran ${count} times instead of once`);
+    }
+    for (const [index, lines] of runs.entries()) {
+        const group = named[index];
+        if (!Object.hasOwn(groups, group)) {
+            problems.push(`a run of an unknown group "${group}"`);
+            continue;
+        }
+        const verdict = judge(lines.filter(line => !(line && Object.hasOwn(line, "group"))), { implemented: groups[group], notImplemented: [] });
+        problems.push(...verdict.problems.map(problem => `${group}: ${problem}`));
+        if (verdict.stubs.length) problems.push(`${group}: these parts are not the real ones: ${verdict.stubs.join(", ")}`);
+    }
+    const accepted = problems.length === 0 && notImplemented.length === 0;
+    return { code: problems.length ? EXIT.failed : accepted ? EXIT.ok : EXIT.notImplemented, problems, accepted, notImplemented };
+}
+
+export function describeAcceptance({ problems, accepted, notImplemented }) {
+    if (problems.length) return problems.map(problem => `FAILED  ${problem}`);
+    return [
+        ...notImplemented.map(name => `not implemented  ${name}`),
+        accepted ? "Every check of every group passed with real parts. Milestone 15 passes its acceptance check."
+            : `Every group passed, but milestone 15 is NOT accepted: ${notImplemented.length} checks not implemented.`
+    ];
+}
+
 export function describe({ problems, parts, stubs, accepted, passed, open }) {
     const lines = parts ? PARTS.map(kind => `${kind.padEnd(10)} ${stubs.includes(kind) ? "stub" : "real"} ${parts[kind].path}`) : [];
     if (problems.length) return [...lines, ...problems.map(problem => `FAILED  ${problem}`)];
@@ -67,11 +98,23 @@ export function parse(text) {
     });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    const [file, ...flags] = process.argv.slice(2);
-    let lines = [];
-    try { lines = parse(readFileSync(file, "utf8")); } catch { /* No file means no results. */ }
-    const verdict = judge(lines, { allowNotImplemented: flags.includes("--allow-not-implemented") });
-    for (const line of describe(verdict)) console.log(line);
+// By its real path. Started through a link, it would otherwise judge nothing and exit with 0.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+    const words = process.argv.slice(2);
+    const flags = words.filter(word => word.startsWith("--"));
+    const read = file => {
+        try { return parse(readFileSync(file, "utf8")); } catch { return []; /* No file means no results. */ }
+    };
+    const files = words.filter(word => !word.startsWith("--"));
+    const allowNotImplemented = flags.includes("--allow-not-implemented");
+    let verdict;
+    if (flags.includes("--acceptance")) {
+        verdict = judgeAcceptance(files.map(read));
+        for (const line of describeAcceptance(verdict)) console.log(line);
+        if (allowNotImplemented && verdict.code === EXIT.notImplemented) verdict.code = EXIT.ok;
+    } else {
+        verdict = judge(read(files[0]), { allowNotImplemented });
+        for (const line of describe(verdict)) console.log(line);
+    }
     process.exitCode = verdict.code;
 }

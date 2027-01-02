@@ -1,14 +1,15 @@
 // The harness itself. It runs on the TURN host inside the sandbox; run.sh starts it.
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { openSync, readdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, openSync, readdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { IMPLEMENTED, NOT_IMPLEMENTED } from "./checks.mjs";
+import { ACCEPTANCE, IMPLEMENTED, NOT_IMPLEMENTED } from "./checks.mjs";
 import { Browser } from "./browser.mjs";
 import { relayOnlyTo, startCoturn } from "./coturn.mjs";
-import { PLACES, TURN_ADDRESS, addCable, badLine, blockUdp, createHost, kill, spawnIn } from "./net.mjs";
+import { MORE_PLACES, PLACES, TURN_ADDRESS, addCable, badLine, blockUdp, createHost, kill, spawnIn } from "./net.mjs";
 import { RANGES, randomAddress, runningPolicyProblems } from "./policy.mjs";
+import { TURN_USER } from "./host.mjs";
 import { deadline, readJson, sleep, until } from "./util.mjs";
 
 const [mode, work] = process.argv.slice(2);
@@ -17,7 +18,10 @@ const libraries = `${programs}/root/usr/lib/x86_64-linux-gnu`;
 const here = name => fileURLToPath(new URL(name, import.meta.url));
 const started = Date.now();
 const say = text => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s  ${text}`);
-const report = line => { if (mode !== "real-sfu" && mode !== "client") writeSync(3, JSON.stringify(line) + "\n"); };
+const report = line => {
+    if (mode === "client") appendFileSync(process.env.VOICE_IT_LINES, JSON.stringify(line) + "\n");
+    else if (mode !== "real-sfu") writeSync(3, JSON.stringify(line) + "\n");
+};
 const log = name => openSync(`${work}/${name}.log`, "a");
 
 const AUDIBLE = -50;
@@ -29,8 +33,14 @@ const REMOVAL_LIMIT = 1000;
 const PROBE_PORT = 40999;
 const CHANNEL = "voice-it";
 const TONE = { a: 440, b: 880 };
+// A third client, for the checks that need somebody who stays.
+if (mode === "client") {
+    Object.assign(PLACES, MORE_PLACES);
+    TONE.c = 1320;
+}
 // Broken things need no long wait. A proof also requires the reason, so impatience cannot pass for a catch.
-const PATIENCE = mode === "prove" ? { tone: 4000, join: 5000 } : { tone: 6000, join: 10_000 };
+const proving = mode === "prove" || process.env.VOICE_IT_PROVE === "1";
+const PATIENCE = proving ? { tone: 4000, join: 5000 } : { tone: 6000, join: 10_000 };
 const turnSecret = randomBytes(32).toString("hex");
 const faults = {};
 
@@ -67,7 +77,7 @@ function runNode(network, script, args) {
 // ---- what a client hears ----
 
 const lastSamples = async (browser, count = 4) =>
-    (await browser.run("return window.voiceProbe.samples(Date.now() - 1000)")).map(samples => samples.slice(-count));
+    (await browser.run("return window.voiceProbe.samples(window.voiceProbe.now() - 1000)")).map(samples => samples.slice(-count));
 const close = (hz, wanted) => Math.abs(hz - wanted) <= 15;
 
 const isTone = (sample, wanted) => sample.db > AUDIBLE && close(sample.hz, wanted) && sample.below >= PURE;
@@ -76,7 +86,7 @@ const MAX_GAP = 200;
 // True once the client has heard this tone and nothing else for the whole time, otherwise a description of what it hears.
 async function hearsOnly(browser, wanted) {
     const { now, tracks } = await browser.run(
-        `const now = Date.now(); return { now, tracks: window.voiceProbe.samples(now - ${SUSTAINED + 250}) }`);
+        `const now = window.voiceProbe.now(); return { now, tracks: window.voiceProbe.samples(now - ${SUSTAINED + 250}) }`);
     const sounding = tracks.filter(samples => samples.some(sample => sample.db > SILENT));
     if (sounding.length === 1) {
         const [samples] = sounding;
@@ -129,8 +139,8 @@ const transport = name => browsers[name].run("return window.voiceProbe.transport
 const browsers = {};
 let sfu, signaling, turn;
 
-const join = name => deadline(`${name} joining`, PATIENCE.join,
-    browsers[name].run(`await window.voiceClient.join(${JSON.stringify(CHANNEL)})`));
+const join = (name, { channel = CHANNEL, seat = "publish" } = {}) => deadline(`${name} joining`, PATIENCE.join,
+    browsers[name].run(`await window.voiceClient.join(${JSON.stringify(channel)}, ${JSON.stringify(seat)})`));
 const controls = {
     mute: (name, muted) => browsers[name].run(`await window.voiceClient.setMuted(${muted})`),
     deafen: (name, deafened) => browsers[name].run(`await window.voiceClient.setDeafened(${deafened})`),
@@ -477,7 +487,10 @@ async function hearsOver(name, tone, protocol) {
     // A browser may start on the first path that works and move to the preferred one.
     await until("the expected path", 2000, async () => (await transport(name)).protocol === protocol).catch(() => {});
     const { type, protocol: used } = await transport(name);
-    if (type !== "relay" || used !== protocol) fail(`${name} is connected through ${type} over ${used}, not relay over ${protocol}`);
+    if (type !== "relay" || used !== protocol) {
+        const { candidates } = await browsers[name].run("return window.voiceProbe.offered()");
+        fail(`${name} is connected through ${type} over ${used}, not relay over ${protocol}. Its relays: ${candidates.map(text => text.split(" ").slice(3, 6).join(" ")).join(", ")}`);
+    }
     const { hz, db, below } = (await lastSamples(browsers[name])).flat().findLast(sample => sample.db > AUDIBLE);
     return `heard ${hz} Hz (${tone} sent) at ${db} dB for ${SUSTAINED} ms, any other sound ${below} dB below, relay over ${used}, ${wait} ms after the check began`;
 }
@@ -525,7 +538,7 @@ async function misconfigureRelay(peers) {
     await turn.kill();
     const open = await startCoturn({
         program: `${programs}/turnserver`, listen: TURN_ADDRESS, relay: turn.sfu.host, ports: turn.ports,
-        secret: turnSecret, work, output: log("coturn"), peers
+        secret: turnSecret, work, output: log("coturn"), peers, user: parts.turn.stub ? undefined : TURN_USER
     });
     return async () => { await kill(open); await turn.start(); };
 }
@@ -556,7 +569,7 @@ const proofs = () => [
     [RELAY, "coturn denies only the clients and itself, and relays to the rest of the world", () => misconfigureRelay([
         `--denied-peer-ip=10.77.0.0-10.77.2.255`, `--denied-peer-ip=${turn.sfu.host}`
         // coturn 4.19.2 always refuses 169.254.0.0/16, so no setting can open that one.
-    ]), new RegExp(`^the configuration does not deny every address.* a relay to ${unusedNeighbor(turn.sfu.address)}, 192.168.1.1, 172.16.0.1, 1.1.1.1, `)],
+    ]), new RegExp(`^the configuration does not deny every address.* a relay to .*${unusedNeighbor(turn.sfu.address)}, 192.168.1.1, 172.16.0.1, 1.1.1.1, `)],
     ["offers_contain_only_relay_candidates", "a client that ignores the relay-only setting", async () => {
         await policy("all");
         await joinBoth();
@@ -702,30 +715,89 @@ const proofs = () => [
     ["media_returns_after_a_gateway_restart", "the gateway stays down", staysDown(signaling), /could not rejoin/]
 ];
 
-async function prove() {
-    const unproven = new Set(IMPLEMENTED);
-    const faultList = proofs();
+// For the runs with real parts. What is the same as with stubs comes from the list above.
+const SHARED = ["packet_loss", "clients_cannot_reach", RELAY, "offers_contain", TONE_A, MUTE, "deafen_stops", "undeafen_keeps", "joining_muted", "client_stays_out"];
+const realProofs = () => [
+    // Without the check in the main process a modified page could offer its own addresses. That one is further down.
+    ...proofs().filter(([name, broken]) => SHARED.some(start => name.startsWith(start)) && !/relay-only setting|joins again at once|whole range/.test(broken)),
+    ["offers_contain_only_relay_candidates", "the page also shows an address of its own", async () => {
+        await joinBoth();
+        browsers.a.frames.push("candidate:1 1 udp 1 10.77.1.2 9 typ host");
+        return () => browsers.a.frames.pop();
+    }, /the signaling contains host candidates/],
+    [FALLBACK, "UDP is not blocked, so there is nothing to fall back from", async () => {
+        allowUdp();
+        allowUdp = null;
+        await joinBoth();
+        return () => { allowUdp = blockUdp(PLACES.b); };
+    }, /relay over udp, not relay over tcp/],
+    ["a_lost_connection_resumes_the_same_call", "the line stays down", () => {
+        const { line } = signaling.window("a");
+        line.down = true;
+        return () => { line.down = false; };
+    }, /a joining|the call ended|a second socket with the same seat did not happen/],
+    ["a_kick_ends_the_call_and_closes_the_microphone", "the kick is acknowledged but not done", () => replaceRemoval(async () => ({ state: "done" })),
+        /the microphone of a closing did not happen/],
+    ["a_kick_says_so_while_the_sfu_does_not_answer", "the answer hides that the call is still open", () => {
+        const restore = replaceRemoval(async real => ({ ...await real(), voice: undefined }));
+        return async () => { restore(); await signaling.createWindow("a"); };
+    }, /the moderator did not hear that the call was still open/],
+    ["the_screens_join_show_the_room_and_leave", "the plugin does not see a call in Discord", async () => {
+        await browsers.a.run("window.realCall = window.voiceScreens.discordCall; window.voiceScreens.discordCall = () => {}");
+        return () => browsers.a.run("window.voiceScreens.discordCall = window.realCall");
+    }, /a joined beside a call in Discord/],
+    ["a_call_goes_on_while_another_view_is_open", "closing the view also signs out", () => {
+        const window = signaling.window("a"), real = window.act;
+        window.act = (action, ...values) => real(action === "hide" ? "signOut" : action, ...values);
+        return async () => { window.act = real; await browsers.a.run("window.voiceScreens.show(true)"); await signaling.createWindow("a"); };
+    }, /hearing only \d+ Hz for 1000 ms did not happen/],
+    ["every_way_out_closes_the_microphone_and_the_seat", "stopping a track does nothing", async () => {
+        await browsers.a.run("window.realStop = MediaStreamTrack.prototype.stop; MediaStreamTrack.prototype.stop = () => {}");
+        return () => browsers.a.run(`MediaStreamTrack.prototype.stop = window.realStop;
+            for (const { connection } of window.voiceProbe.peers) for (const { track } of connection.getSenders()) track?.stop();`);
+    }, /not exactly one open microphone|the microphone closing after leaving the call did not happen/],
+    ["an_own_address_never_leaves_the_client", "the main process checks nothing", () => signaling.window("a").changeClient(), /was not stopped: it joined/],
+    ["the_page_never_got_a_bearer", "the main process answers with the bearer", async () => {
+        const window = signaling.window("a"), { voiceStart } = window.native;
+        window.native.voiceStart = (...values) => { voiceStart(...values); return window.bearer; };
+        await join("a");
+        return () => { window.native.voiceStart = voiceStart; window.leaked = 0; };
+    }, /a bearer went to the page/],
+    ["a_client_that_hears_nothing_of_its_kick_is_silent_too", "the kick is acknowledged but not done", () => replaceRemoval(async () => {}), /still got audio/]
+];
+
+// Returns the number of breaks that were not caught, and the checks without one.
+async function breakEach(names, all, faultList) {
+    const unproven = new Set(names);
     let bad = 0;
     for (const [name, broken, apply, reason] of faultList) {
         // The network checks come first and need UDP everywhere. The first call blocks it for b.
         if (!allowUdp && !/directly|refused/.test(name)) allowUdp = blockUdp(PLACES.b);
         let outcome;
+        // An earlier check may have left the page without answers.
+        for (const browser of Object.values(browsers)) browser.release();
         try {
             const restore = await apply();
-            try { outcome = `PASSED: ${await checks[name]()}`; } catch (error) { outcome = error.message.split("\n")[0]; }
+            try { outcome = `PASSED: ${await all[name]()}`; } catch (error) { outcome = error.message.split("\n")[0]; }
             await restore();
+            // The real gateway tries again only after a while. Until then it lets nobody join.
+            await sfu.connected?.();
         } catch (error) { outcome = `COULD NOT BREAK OR REPAIR IT: ${error.message.split("\n")[0]}`; }
         const caught = !/^(PASSED|COULD NOT)/.test(outcome) && reason.test(outcome);
         if (caught) unproven.delete(name);
         else bad += 1;
         say(`${caught ? "caught    " : "NOT CAUGHT"}  ${name}\n            broke: ${broken}\n            check: ${outcome}`);
     }
+    for (const name of unproven) say(`NOT PROVEN  ${name}`);
+    if (bad || unproven.size) process.exitCode = 1;
+    else say(`All ${faultList.length} breaks were caught, covering all ${names.length} checks.`);
+}
+
+async function prove() {
+    await breakEach(IMPLEMENTED, checks, proofs());
     // Checks must pass again once everything is repaired.
     await joinWithoutUdp();
     for (const name of [TONE_A, FALLBACK]) say(`repaired    ${name}: ${await checks[name]()}`);
-    for (const name of unproven) say(`NOT PROVEN  ${name}`);
-    if (bad || unproven.size) process.exitCode = 1;
-    else say(`All ${faultList.length} breaks were caught, covering all ${IMPLEMENTED.length} implemented checks.`);
 }
 
 async function check() {
@@ -975,26 +1047,34 @@ const clientChecks = {
 };
 
 async function checkClient() {
-    if (parts.sfu.stub || parts.signaling.stub || parts.page.stub) fail("expected the real parts");
+    const group = process.env.VOICE_IT_GROUP;
+    const names = ACCEPTANCE[group];
+    if (!names) fail(`there is no group "${group}"`);
+    if (Object.values(parts).some(part => part.stub)) fail("expected the real parts");
     const all = { ...checks, ...clientChecks };
-    const selected = [
-        "clients_cannot_reach_the_sfu_directly", "offers_contain_only_relay_candidates",
-        "a_hears_b_over_turn_udp", "b_falls_back_to_turn_tcp_when_udp_is_blocked",
-        "mute_silences_and_unmute_restores", "deafen_stops_playback_and_sending", "joining_muted_sends_nothing",
-        ...Object.keys(clientChecks).filter(name => !name.startsWith("a_client_that")), "a_client_that_hears_nothing_of_its_kick_is_silent_too"
-    ];
+    const faultList = realProofs().filter(([name]) => names.includes(name));
+    report({ group });
+    report({ faults: [...new Set(faultList.map(([name]) => name))] });
     const wanted = process.env.VOICE_IT_CLIENT_CHECKS?.split(",").filter(Boolean);
-    await joinWithoutUdp({ delayUdpForA: true });
-    let failed = 0;
-    for (const name of selected.filter(name => !wanted?.length || wanted.includes(name))) {
-        try {
-            say(`pass  ${name}: ${await all[name]()}`);
-        } catch (error) {
-            failed += 1;
-            say(`FAIL  ${name}: ${error.message.split("\n")[0]}`);
+    const chosen = names.filter(name => !wanted?.length || wanted.includes(name));
+    if (proving) return breakEach(chosen, all, faultList.filter(([name]) => chosen.includes(name)));
+    let called = false;
+    for (const name of chosen) {
+        // The checks before the first call need UDP everywhere.
+        if (group === "calls" && !called && !/directly|refused/.test(name)) {
+            called = true;
+            await joinWithoutUdp({ delayUdpForA: true });
         }
+        let result;
+        try {
+            result = { status: "pass", detail: await all[name]() };
+        } catch (error) {
+            result = { status: "fail", detail: error.message.split("\n")[0] };
+            process.exitCode = 1;
+        }
+        report({ name, ...result });
+        say(`${result.status.padEnd(4)}  ${name}: ${result.detail}`);
     }
-    if (failed) process.exitCode = 1;
 }
 
 // ---- memory ----
@@ -1039,16 +1119,16 @@ try {
     if (turn.ports?.length !== 2 || !turn.ports.every(Number.isInteger)) fail("the TURN part must name the first and last port of its relays");
     await turn.createSfuNetwork();
     const env = { sfu: turn.sfu, turnSecret, turnUrls, spawnIn, kill, log, work };
-    for (const name of ["a", "b"]) writeTone(`${work}/${name}.wav`, TONE[name]);
+    for (const name of Object.keys(PLACES)) writeTone(`${work}/${name}.wav`, TONE[name]);
     writeFileSync(`${work}/page.html`, "<!doctype html><title>voice-it</title>");
-    await Promise.all([PLACES.a, PLACES.b, turn.sfu].map(({ network, address }) => {
+    await Promise.all([...Object.values(PLACES), turn.sfu].map(({ network, address }) => {
         const child = spawnIn(network, process.execPath, [here("reach.mjs"), "listen", address, PROBE_PORT]);
         return deadline(`listener in ${network}`, 5000, new Promise(done => child.stdout.once("data", done)));
     }));
     sfu = sfuPart.create(env);
     signaling = signalingPart.create(env, sfu);
     const voiceCode = await pagePart.create(env);
-    for (const user of ["a", "b"]) {
+    for (const user of Object.keys(PLACES)) {
         browsers[user] = new Browser({
             network: PLACES[user].network, chrome: `${programs}/chrome-linux64/chrome`, work, sound: `${work}/${user}.wav`,
             connect: ({ send, closed }) => signaling.connect({ user, send, closed })
@@ -1066,7 +1146,7 @@ try {
     report({ end: true });
 } catch (error) {
     say(`ERROR ${error.stack}`);
-    for (const name of ["coturn", "sfu"]) {
+    for (const name of ["coturn", "sfu", "gateway"]) {
         try { say(`${name}: ${readFileSync(`${work}/${name}.log`, "utf8").trim().split("\n").slice(-5).join("\n        ")}`); } catch { /* It never started. */ }
     }
     process.exitCode = 1;

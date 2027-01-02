@@ -8,8 +8,11 @@ export const relayOnlyTo = (...allowed) => [
     ...DENY_ALL.map(range => `--denied-peer-ip=${range}`), ...allowed.map(range => `--allowed-peer-ip=${range}`)
 ];
 
-export async function startCoturn({ program, listen, relay, ports, secret, work, output, peers }) {
-    const child = spawn(program, [
+export async function startCoturn({ program, listen, relay, ports, secret, work, output, peers, user }) {
+    // The deployed firewall lets only the user of the relay through to the SFU.
+    const command = user ? ["setpriv", `--reuid=${user}`, `--regid=${user}`, "--clear-groups", program] : [program];
+    const child = spawn(command[0], [
+        ...command.slice(1),
         "-n", "--use-auth-secret", `--static-auth-secret=${secret}`, "--realm=intercord.test",
         `--listening-ip=${listen}`, `--relay-ip=${relay}`, `--min-port=${ports[0]}`, `--max-port=${ports[1]}`, ...peers,
         "--no-tcp-relay", "--no-tls", "--no-cli", "--no-multicast-peers",
