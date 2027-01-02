@@ -66,6 +66,74 @@ defmodule Intercord.Gateway.Member.BotEdgesTest do
     quiet(client)
   end
 
+  defp waiting, do: map_size(:sys.get_state(BotSessions).waiting)
+  test "strangers in all places keep no bot out and take none from those that are in", %{port: port, bot: bot, config: config} do
+    {inside, _} = open(port, bot)
+    strangers = for _ <- 1..128, do: hello(port)
+    assert waiting() == 128
+    other = bot(1)
+    {client, _} = open(port, other)
+    # Only the oldest had to go, and it need not agree.
+    assert frame(hd(strangers)) == {:closed, 1013}
+    assert waiting() == 127
+    more = for _ <- 1..140, do: hello(port)
+    assert waiting() == 128
+    assert Enum.all?(Enum.take(more, 12), &(frame(&1) == {:closed, 1013}))
+    # Nobody has answered a close, and all the same only these are left.
+    wait_until(fn -> connections() == 128 + 2 end)
+    tell(List.last(more), %{op: 1, d: nil})
+    assert %{"op" => 11} = frame(List.last(more))
+    notice(config)
+    for _ <- 1..2, do: reply(page([row(2)]))
+    for one <- [inside, client], do: assert(frame(one)["d"]["id"] == id(2))
+  end
+
+  test "a bot whose place is taken while it signs in stays", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot)
+    send(:sys.get_state(BotSessions).sessions[bot.member].owner, :crowded_out)
+    notice(config)
+    reply(page([row(2)]))
+    assert frame(client)["d"]["id"] == id(2)
+  end
+
+  @tag timing: %{opening: 5_000, retry: 50}
+  test "the gateway stops asking for a connection that is gone", %{port: port, bot: bot} do
+    client = hello(port)
+    tell(client, %{op: 2, d: %{token: bot.token, intents: 1}})
+    {from, %{"op" => "auth"}} = command()
+    :gen_tcp.close(client)
+    wait_until(fn -> waiting() == 0 end)
+    respond(from, %{ok: false, error: "unavailable"})
+    nothing_asked(300)
+  end
+
+  test "a refusal does not wait for the other side to close", %{port: port, bot: bot} do
+    for {query, payload, code} <- [{"v=9&encoding=json", nil, 4012}, {"v=10&encoding=json", "no json", 4002}, {"v=10&encoding=json", %{op: 2, d: %{token: "x"}}, 4004}] do
+      client = open_socket(port, query)
+      if payload, do: assert(%{"op" => 10} = frame(client))
+      if payload, do: tell(client, payload)
+      assert frame(client) == {:closed, code}
+      wait_until(fn -> connections() == 0 end)
+    end
+
+    :sys.replace_state(BotSessions, &%{&1 | gap: 60_000})
+    open(port, bot)
+    client = hello(port)
+    tell(client, %{op: 2, d: %{token: bot.token, intents: 1}})
+    reply(signed(bot))
+    assert %{"op" => 9} = frame(client)
+    assert frame(client) == {:closed, 4009}
+    wait_until(fn -> connections() == 1 end)
+  end
+
+  defp wait_until(check, left \\ 100) do
+    unless check.() do
+      assert left > 0
+      Process.sleep(20)
+      wait_until(check, left - 1)
+    end
+  end
+
   test "an announcement channel is read as well", %{port: port, bot: bot, config: config} do
     {client, _} = open(port, bot, 33_281, guild(bot, [%{channel("general", "88", 0, id(1)) | "type" => 5}]))
     notice(config)

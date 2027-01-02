@@ -15,7 +15,9 @@ defmodule Intercord.Gateway.BotSessions do
 
   @kept_ms 5 * 60_000
   @max_events 1_000
-  # Connections that have not said who they are. nginx limits those of one address.
+  # Connections that have not said who they are. nginx limits those of one address. When
+  # all places are taken, the oldest one ends for a new one. A bot says who it is at once,
+  # so whoever fills the places has to come again all the time to stay in them.
   @max_waiting 128
   # As in Discord: one sign-in in five seconds and 1,000 in a day.
   @start_gap_ms 5_000
@@ -24,8 +26,11 @@ defmodule Intercord.Gateway.BotSessions do
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
-  @doc "Count the calling connection among those that have not said who they are."
-  def arrive, do: call(:arrive, :full)
+  @doc """
+  Count the calling connection among those that have not said who they are. If there are
+  too many, the oldest of them is told `:crowded_out`. Nobody else ever is.
+  """
+  def arrive, do: call(:arrive, :error)
 
   @doc """
   A new session for the calling process, in place of this member's earlier one. It is
@@ -62,16 +67,13 @@ defmodule Intercord.Gateway.BotSessions do
 
   @impl true
   def init(opts),
-    do: {:ok, %{sessions: %{}, starts: %{}, waiting: MapSet.new(), kept_ms: Keyword.get(opts, :kept_ms, @kept_ms), gap: Keyword.get(opts, :start_gap_ms, @start_gap_ms)}}
+    do: {:ok, %{sessions: %{}, starts: %{}, waiting: %{}, arrived: 0, kept_ms: Keyword.get(opts, :kept_ms, @kept_ms), gap: Keyword.get(opts, :start_gap_ms, @start_gap_ms)}}
 
   @impl true
   def handle_call(:arrive, {pid, _}, state) do
-    if MapSet.size(state.waiting) < @max_waiting do
-      Process.monitor(pid)
-      {:reply, :ok, update_in(state.waiting, &MapSet.put(&1, pid))}
-    else
-      {:reply, :full, state}
-    end
+    Process.monitor(pid)
+    waiting = if map_size(state.waiting) < @max_waiting, do: state.waiting, else: crowd_out(state.waiting)
+    {:reply, :ok, %{state | waiting: Map.put(waiting, pid, state.arrived), arrived: state.arrived + 1}}
   end
 
   def handle_call({:start, member, fingerprint}, {pid, _}, state) do
@@ -133,7 +135,7 @@ defmodule Intercord.Gateway.BotSessions do
 
   @impl true
   def handle_info({:DOWN, _, :process, pid, _}, state) do
-    state = update_in(state.waiting, &MapSet.delete(&1, pid))
+    state = update_in(state.waiting, &Map.delete(&1, pid))
 
     case Enum.find(state.sessions, fn {_, session} -> session.owner == pid end) do
       {member, session} ->
@@ -160,10 +162,16 @@ defmodule Intercord.Gateway.BotSessions do
     end
   end
 
+  defp crowd_out(waiting) do
+    {pid, _} = Enum.min_by(waiting, &elem(&1, 1))
+    send(pid, :crowded_out)
+    Map.delete(waiting, pid)
+  end
+
   # It has said who it is. Its monitor stays for the end of its session.
   defp known(state, pid) do
-    if pid not in state.waiting, do: Process.monitor(pid)
-    update_in(state.waiting, &MapSet.delete(&1, pid))
+    if not is_map_key(state.waiting, pid), do: Process.monitor(pid)
+    update_in(state.waiting, &Map.delete(&1, pid))
   end
 
   defp drop(state, member) do

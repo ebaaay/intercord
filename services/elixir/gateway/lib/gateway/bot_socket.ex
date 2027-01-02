@@ -144,8 +144,9 @@ defmodule Intercord.Gateway.BotSocket do
 
   defp open(state, how) do
     %{bot: bot, timing: timing} = state
+    owner = self()
     until = now() + timing.opening
-    {:ok, ask(Map.merge(state, %{stage: :opening, until: until}), {:auth, how}, fn -> persist(fn -> BotAccess.auth(bot) end, until, timing) end)}
+    {:ok, ask(Map.merge(state, %{stage: :opening, until: until}), {:auth, how}, fn -> persist(fn -> BotAccess.auth(bot) end, owner, until, timing) end)}
   end
 
   ## The answers of the worker
@@ -188,6 +189,8 @@ defmodule Intercord.Gateway.BotSocket do
   # A newer connection of this bot has its place.
   def handle_info(:bot_replaced, state), do: close(4009, state)
   def handle_info(:no_identify, %{stage: :waiting} = state), do: close(4003, state)
+  # A newer connection needs the place. Whoever got a session in the meantime keeps it.
+  def handle_info(:crowded_out, %{session: nil} = state), do: close(1013, state)
 
   def handle_info(:silent?, state) do
     case state.beat_at + state.timing.silent - now() do
@@ -217,9 +220,10 @@ defmodule Intercord.Gateway.BotSocket do
           {:ok, id} ->
             until = state.until
             place = Map.take(state, [:origin, :community])
+            owner = self()
 
             with {:ok, state} <- follow(%{state | member: member, session: id}),
-                 do: {:ok, ask(state, :open, fn -> persist(fn -> BotView.snapshot(bot, member, place) end, until, timing) end)}
+                 do: {:ok, ask(state, :open, fn -> persist(fn -> BotView.snapshot(bot, member, place) end, owner, until, timing) end)}
 
           # As Discord does. The library waits and signs in again.
           {:error, :soon} -> invalid(state)
@@ -368,7 +372,8 @@ defmodule Intercord.Gateway.BotSocket do
 
   defp resumed(events, state), do: push(events ++ [{"RESUMED", %{_trace: []}, :note}], %{state | catching: nil})
 
-  defp invalid(state), do: {:stop, :normal, 4009, [frame(9, false)], state}
+  # Without a session, see `close/2`.
+  defp invalid(state), do: {:stop, {:shutdown, :no_session}, 4009, [frame(9, false)], state}
 
   ## Asking the worker
 
@@ -427,14 +432,15 @@ defmodule Intercord.Gateway.BotSocket do
     end
   end
 
-  # Ask again while nothing is decided. The library waits 15 seconds for READY.
-  defp persist(question, until, timing) do
+  # Ask again while nothing is decided and the connection is there. The library waits 15
+  # seconds for READY.
+  defp persist(question, owner, until, timing) do
     case question.() do
       {:error, reason} = error when reason != 401 ->
         wait = with {:rate_limited, wait, _} <- reason, do: wait, else: (_ -> timing.retry)
         if now() + wait < until do
           Process.sleep(wait)
-          persist(question, until, timing)
+          if Process.alive?(owner), do: persist(question, owner, until, timing), else: error
         else
           error
         end
@@ -525,6 +531,9 @@ defmodule Intercord.Gateway.BotSocket do
   @doc "Where a bot connects, for the library to add its version."
   def url("https://" <> host), do: "wss://" <> host <> "/api/v10/gateway/live"
 
+  # Otherwise the web server waits up to 90 seconds for the other side to close as well.
+  # Strangers who never do that would pile up outside of their places.
+  defp close(code, %{session: nil} = state), do: {:stop, {:shutdown, :no_session}, code, state}
   defp close(code, state), do: {:stop, :normal, code, state}
 
   defp count(%{frames: {began, number}} = state) do

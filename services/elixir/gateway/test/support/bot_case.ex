@@ -108,8 +108,15 @@ defmodule Intercord.Gateway.BotCase do
     server =
       ExUnit.Callbacks.start_supervised!({Bandit, plug: Intercord.Gateway.Endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false})
 
+    Process.put({__MODULE__, :server}, server)
     {:ok, {_, port}} = ThousandIsland.listener_info(server)
     port
+  end
+
+  @doc "How many connections the web server has, also those that are closing."
+  def connections do
+    {:ok, pids} = ThousandIsland.connection_pids(Process.get({__MODULE__, :server}))
+    length(pids)
   end
 
   @doc "Open a connection and take its HELLO."

@@ -474,6 +474,30 @@ const steps = {
         assert.deepEqual(bots.filter(socket => typeof socket === "number"), [429, 429]);
         assert.ok(s.seen.includes("community upgrade /api/v10/gateway/live?v=10&encoding=json"));
         for (const socket of bots.slice(0, 10)) socket.destroy();
+        // Room for more than the 128 strangers that the gateway keeps, with an end.
+        const crowd = [];
+        for (let i = 0; i < 520; i++) crowd.push(await openLive("203.0.114." + (i >> 3), "bots"));
+        assert.deepEqual(crowd.map(socket => typeof socket === "number" ? socket : 101), Array.from({ length: 520 }, (_, i) => i < 512 ? 101 : 429));
+        for (const socket of crowd.slice(0, 512)) socket.destroy();
+        // Somebody who comes again and again gets one new connection a second.
+        let came = 0;
+        for (let i = 0; i < 30; i++) {
+            const socket = await openLive("203.0.113.38", "bots");
+            if (typeof socket === "number") { assert.equal(socket, 429); continue; }
+            came++;
+            socket.destroy();
+            await once(socket, "close");
+        }
+        assert.ok(came >= 11 && came <= 14, came + " of 30 connections in a row");
+        // With all addresses of one /48 it is not much more, and another network has its own.
+        const wide = [];
+        for (let i = 0; i < 60; i++) wide.push(await openLive("2001:db8:77:" + i.toString(16) + "::1", "bots"));
+        const entered = wide.filter(socket => typeof socket !== "number");
+        assert.ok(entered.length >= 31 && entered.length <= 40, entered.length + " of 60 connections from one /48");
+        assert.ok(wide.every(socket => typeof socket !== "number" || socket === 429));
+        const beside = await openLive("2001:db8:78::1", "bots");
+        assert.notEqual(typeof beside, "number");
+        for (const socket of [...entered, beside]) socket.destroy();
         // And calls leave room for views and requests.
         const talkers = [];
         for (let i = 0; i < 20; i++) talkers.push(await openLive("203.0.113.35", "voice"));

@@ -132,15 +132,52 @@ defmodule Intercord.Gateway.BotSessionsTest do
     assert {0, _, _} = BotSessions.starts("bot")
   end
 
-  test "strangers have a limited number of places, which come back" do
-    connections = for _ <- 1..128, do: connection()
-    for connection <- connections, do: assert(:ok = connection.(fn -> BotSessions.arrive() end))
-    assert :full = BotSessions.arrive()
-    hd(connections).(:stop)
-    assert :ok = BotSessions.arrive()
-    assert :full = connection().(fn -> BotSessions.arrive() end)
-    # Whoever has said who they are is no stranger.
-    assert {:ok, _} = BotSessions.start("bot", @who)
-    assert :ok = connection().(fn -> BotSessions.arrive() end)
+  # Returns the process behind the connection.
+  defp arrive(connection) do
+    connection.(fn ->
+      :ok = BotSessions.arrive()
+      self()
+    end)
+  end
+
+  defp waiting, do: map_size(:sys.get_state(BotSessions).waiting)
+
+  test "strangers have a limited number of places, and the oldest makes room" do
+    [first, second, third | _] = connections = for _ <- 1..128, do: connection()
+    pids = for connection <- connections, do: arrive(connection)
+    refute_received {:told, _, _}
+    # A place that somebody left is free.
+    first.(:stop)
+    arrive(connection())
+    refute_received {:told, _, _}
+    # Whoever has said who they are is no stranger, neither the second nor one that resumes.
+    {:ok, id} = second.(fn -> BotSessions.start("bot", @who) end)
+    :ok = second.(fn -> BotSessions.keep(id, %{}) end)
+    assert {:ok, _, _} = third.(fn -> BotSessions.resume(id, "bot", @who, 0) end)
+    assert_receive {:told, _, :bot_replaced}
+    for _ <- 1..2, do: arrive(connection())
+    assert waiting() == 128
+    refute_received {:told, _, _}
+
+    for n <- 3..40 do
+      arrive(connection())
+      pid = Enum.at(pids, n)
+      assert_receive {:told, ^pid, :crowded_out}
+    end
+
+    assert waiting() == 128
+    refute_received {:told, _, _}
+  end
+
+  test "one that is crowded out while it says who it is gets its session" do
+    bot = connection()
+    arrive(bot)
+    for _ <- 1..128, do: arrive(connection())
+    assert_receive {:told, _, :crowded_out}
+    assert {:ok, id} = bot.(fn -> BotSessions.start("bot", @who) end)
+    for _ <- 1..130, do: arrive(connection())
+    assert :ok = bot.(fn -> BotSessions.record(id, [{1, :state}]) end)
+    bot.(:stop)
+    assert %{owner: nil} = :sys.get_state(BotSessions).sessions["bot"]
   end
 end
