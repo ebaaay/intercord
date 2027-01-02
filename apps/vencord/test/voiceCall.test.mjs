@@ -8,7 +8,7 @@ import { createVoiceCall } from "../plugin/voiceCall.ts";
 import { parseVoiceSignalJson } from "../plugin/voiceSignal.ts";
 import { Peer, resumeToken, Track, turn } from "./voiceEngineFixture.mjs";
 
-const place = { visit: "view", accountId: "101", address: "good.example", channelId: "lounge" };
+const place = { visit: "view", accountId: "101", address: "good.example", channelId: "lounge", channelName: "Lounge", communityName: "Retro" };
 const settle = async () => { for (let i = 0; i < 10; i += 1) await setImmediate(); };
 
 function setup(t, { clicked = true, start, capture, peer } = {}) {
@@ -80,7 +80,9 @@ test("the microphone stays closed if the main process refuses, or the member lea
     const refused = setup(t, { start: () => { throw new Error("No voice here"); } });
     await refused.join();
     assert.ok(!refused.names().includes("capture"));
-    assert.deepEqual([refused.voice.snapshot().phase, refused.voice.snapshot().place], ["idle", undefined]);
+    assert.deepEqual([refused.voice.snapshot().phase, refused.voice.snapshot().ended, refused.voice.snapshot().place], ["idle", "unsupported", place]);
+    refused.voice.leave();
+    assert.equal(refused.voice.snapshot().place, undefined, "until the member has read it");
     mock.timers.reset();
     const gate = Promise.withResolvers();
     const left = setup(t, { start: () => gate.promise });
@@ -106,6 +108,17 @@ test("leaving closes the microphone at once, then tells the host and ends the ca
     mock.timers.tick(60_000);
     await settle();
     assert.equal(w.sockets.length, 1);
+});
+
+test("a call that ends for a call in Discord closes the microphone and says so", async t => {
+    const w = setup(t);
+    await w.connect();
+    w.voice.leave("discord");
+    assert.equal(w.live(), 0);
+    await settle();
+    assert.equal(w.names().at(-1), "voiceStop");
+    const { phase, ended, place: left } = w.voice.snapshot();
+    assert.deepEqual([phase, ended, left], ["idle", "discord", place]);
 });
 
 test("only the view, community or account of the call ends it", async t => {

@@ -3,7 +3,7 @@
 // Uses only browser APIs, so the voice harness runs the same code.
 import type { VoiceNews } from "./voiceBridge";
 import { createVoiceEngine } from "./voiceEngine.ts";
-import type { VoiceDevices, VoiceSnapshot, VoiceWire, VoiceWireHandlers } from "./voiceEngineTypes";
+import type { VoiceDevices, VoiceEnd, VoiceSnapshot, VoiceWire, VoiceWireHandlers } from "./voiceEngineTypes";
 import type { VoiceSeat } from "./voiceSignal";
 
 export interface VoicePlace {
@@ -12,6 +12,9 @@ export interface VoicePlace {
     accountId: string;
     address: string;
     channelId: string;
+    /** For the panel, which also shows while another community is open. */
+    channelName: string;
+    communityName: string;
 }
 
 export interface VoiceCallState extends Omit<VoiceSnapshot, "error"> {
@@ -100,10 +103,11 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
         if (old) inLine(() => native.voiceStop(old)).catch(() => {});
     }
 
-    function leave() {
+    /** With a reason, the screens go on showing what the call was. */
+    function leave(reason?: VoiceEnd) {
         starting = false;
-        place = undefined;
-        engine.leave();
+        if (!reason) place = undefined;
+        engine.leave(reason);
     }
 
     return {
@@ -124,7 +128,7 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
                 await inLine(() => native.voiceStart(next.visit, mine, next.channelId, seat));
             } catch {
                 // This view has no sign-in, or its host no voice.
-                if (key === mine) leave();
+                if (key === mine) leave("unsupported");
                 return;
             }
             // The member may have left meanwhile.
